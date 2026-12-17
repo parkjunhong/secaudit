@@ -1,0 +1,496 @@
+// =======================================
+// @author : parkjunhong77@gmail.com
+// @title : 병렬 보안 감사 오케스트레이터 및 로컬 체인지로그 2차 교차 검증 엔진
+// @license : Apache License 2.0
+// @since : 2026-12-17
+// @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher, Arch Linux, Alpine Linux
+// =======================================
+
+package audit
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/parkjunhong/secaudit/src/internal/advisory"
+	"github.com/parkjunhong/secaudit/src/internal/changelog"
+	"github.com/parkjunhong/secaudit/src/internal/sysenv"
+)
+
+// Request는 1회 보안 감사 실행 입력 명세입니다.
+type Request struct {
+	TargetPackages []string
+	OSSNumbers     []string
+	ScanAll        bool
+	Online         bool
+	Verbose        bool
+	MaxWorkers     int
+}
+
+// ProgressEvent는 Headless CLI 스피너 또는 TUI 진행바에 실시간 전달되는 진행 이벤트입니다.
+type ProgressEvent struct {
+	Phase     string // detect | packages | scan | advisories | cross_verify | changelog | done
+	Label     string
+	ItemID    string
+	ItemTitle string
+	Completed int
+	Total     int
+}
+
+// ProgressFunc는 진행 상황 알림 콜백 함수입니다.
+type ProgressFunc func(ProgressEvent)
+
+// Engine은 OS 감지, 패키지 조회, 벤더 권고 병렬 분석, 체인지로그 교차 검증 및 확장 모듈을 조율합니다.
+type Engine struct {
+	Runner      sysenv.CommandRunner
+	Resolver    *advisory.Resolver
+	ToolVersion string
+	DocRoot     string // 비어 있으면 /usr/share/doc 사용
+	Modules     []AuditModule
+}
+
+// NewEngine은 기본 실행기와 벤더 분석기를 연결한 Engine을 생성합니다.
+func NewEngine(runner sysenv.CommandRunner, toolVersion string) *Engine {
+	if runner == nil {
+		runner = sysenv.ExecRunner{}
+	}
+	return &Engine{
+		Runner:      runner,
+		Resolver:    advisory.NewResolver(runner, toolVersion),
+		ToolVersion: toolVersion,
+		DocRoot:     "/usr/share/doc",
+	}
+}
+
+// RegisterModule은 추가 보안 점검 모듈(예: OS 컴플라이언스 모듈)을 등록합니다.
+func (e *Engine) RegisterModule(mod AuditModule) {
+	if mod != nil {
+		e.Modules = append(e.Modules, mod)
+	}
+}
+
+// Run은 요청된 조건에 따라 전체 보안 감사를 수행하고 무결성이 봉인된 AuditReport를 반환합니다.
+func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) (*AuditReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	start := time.Now()
+	emit := func(ev ProgressEvent) {
+		if onProgress != nil {
+			onProgress(ev)
+		}
+	}
+
+	emit(ProgressEvent{Phase: "detect", Label: "OS 환경 및 패키지 백엔드 감지 중"})
+	osInfo := sysenv.DetectOS(ctx, e.Runner)
+
+	modeStr := "online"
+	if !req.Online {
+		modeStr = "offline"
+	}
+	scanType := "targeted"
+	if req.ScanAll && len(req.OSSNumbers) > 0 {
+		scanType = "full+targeted"
+	} else if req.ScanAll {
+		scanType = "full-scan"
+	} else if len(req.TargetPackages) > 0 && len(req.OSSNumbers) == 0 {
+		scanType = "package-only"
+	}
+
+	report := &AuditReport{
+		Metadata: ReportMetadata{
+			ReportID:       generateReportID(),
+			SchemaVersion:  SchemaVersion,
+			ToolVersion:    e.ToolVersion,
+			ScannedAt:      start.UTC(),
+			Hostname:       osInfo.Hostname,
+			OSInfo:         osInfo,
+			Mode:           modeStr,
+			ScanType:       scanType,
+			TargetPackages: append([]string{}, req.TargetPackages...),
+			OSSNumbers:     append([]string{}, req.OSSNumbers...),
+		},
+		Findings: []Finding{},
+	}
+
+	var dmap *sysenv.DpkgPackageMap
+	if osInfo.PkgMgr == "dpkg" {
+		dmap = sysenv.BuildDpkgInstalledMap(ctx, e.Runner)
+	}
+
+	// [1단계] 패키지 설치 상태 검사
+	var installedTargetPkgs []string
+	if len(req.TargetPackages) > 0 {
+		emit(ProgressEvent{Phase: "packages", Label: "대상 패키지 설치 상태 검사 중", Total: len(req.TargetPackages)})
+		for i, pkg := range req.TargetPackages {
+			info := sysenv.GetPackageInfo(ctx, e.Runner, pkg, osInfo.PkgMgr)
+			report.Packages = append(report.Packages, info)
+			if info.Installed {
+				installedTargetPkgs = append(installedTargetPkgs, pkg)
+			}
+			emit(ProgressEvent{Phase: "packages", Label: "패키지 조회", ItemID: pkg, Completed: i + 1, Total: len(req.TargetPackages)})
+		}
+	} else if req.ScanAll {
+		emit(ProgressEvent{Phase: "packages", Label: "시스템 설치 패키지 인벤토리 수집 중"})
+		if dmap != nil {
+			report.Packages = append([]sysenv.PackageInfo{}, dmap.Packages...)
+		} else {
+			report.Packages = sysenv.ListInstalledPackages(ctx, e.Runner, osInfo.PkgMgr)
+		}
+	}
+
+	// [2단계 A] 능동적 전체 시스템 보안 패치 자동 스캔 (--scan)
+	if req.ScanAll {
+		emit(ProgressEvent{Phase: "scan", Label: "시스템 보안 패치 전체 자동 스캔 중"})
+		scanned, err := e.Resolver.ScanSystem(ctx, osInfo, req.Online)
+		if err != nil {
+			return nil, fmt.Errorf("전체 보안 패치 스캔 실패: %w", err)
+		}
+		for _, r := range scanned {
+			report.Findings = append(report.Findings, findingFromAdvisory(r, req.TargetPackages, req.Online))
+		}
+	}
+
+	// [2단계 B] 지정 OS 권고사항(OSS Number) 병렬 분석
+	if len(req.OSSNumbers) > 0 {
+		total := len(req.OSSNumbers)
+		workers := req.MaxWorkers
+		if workers <= 0 {
+			workers = 4
+		}
+		if !req.Online || total == 1 {
+			workers = 1
+		}
+		if workers > total {
+			workers = total
+		}
+
+		emit(ProgressEvent{
+			Phase: "advisories",
+			Label: fmt.Sprintf("보안 권고 %d건 분석 중 (0/%d 완료)", total, total),
+			Total: total,
+		})
+
+		results := make([]advisory.Result, total)
+		if workers == 1 {
+			for i, oss := range req.OSSNumbers {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				r := e.Resolver.Resolve(ctx, oss, osInfo, req.Online, dmap)
+				results[i] = r
+				emit(ProgressEvent{
+					Phase:     "advisories",
+					Label:     fmt.Sprintf("보안 권고 %d건 분석 중 (%d/%d 완료)", total, i+1, total),
+					ItemID:    r.Advisory,
+					ItemTitle: r.TitleShort,
+					Completed: i + 1,
+					Total:     total,
+				})
+			}
+		} else {
+			type job struct {
+				idx int
+				id  string
+			}
+			jobs := make(chan job, total)
+			for i, oss := range req.OSSNumbers {
+				jobs <- job{idx: i, id: oss}
+			}
+			close(jobs)
+
+			var wg sync.WaitGroup
+			var mu sync.Mutex
+			doneCnt := 0
+
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for j := range jobs {
+						if ctx.Err() != nil {
+							return
+						}
+						r := e.Resolver.Resolve(ctx, j.id, osInfo, req.Online, dmap)
+						mu.Lock()
+						results[j.idx] = r
+						doneCnt++
+						curDone := doneCnt
+						mu.Unlock()
+						emit(ProgressEvent{
+							Phase:     "advisories",
+							Label:     fmt.Sprintf("보안 권고 %d건 병렬 분석 중 (%d/%d 완료)", total, curDone, total),
+							ItemID:    r.Advisory,
+							ItemTitle: r.TitleShort,
+							Completed: curDone,
+							Total:     total,
+						})
+					}
+				}()
+			}
+			wg.Wait()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+
+		for _, r := range results {
+			report.Findings = append(report.Findings, findingFromAdvisory(r, req.TargetPackages, req.Online))
+		}
+	}
+
+	// 확장 모듈 실행 (향후 OS 컴플라이언스 모듈 등)
+	for _, mod := range e.Modules {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		modFindings, err := mod.Run(ctx, osInfo, req.Online)
+		if err == nil && len(modFindings) > 0 {
+			report.Findings = append(report.Findings, modFindings...)
+		}
+	}
+
+	// [2.5단계] 원격 미확정/오프라인 항목에 대한 로컬 체인지로그 2차 교차 검증
+	clCache := make(map[string]struct {
+		text string
+		src  string
+	})
+	fetchCL := func(pkg string) (string, string) {
+		if cached, ok := clCache[pkg]; ok {
+			return cached.text, cached.src
+		}
+		docRoot := e.DocRoot
+		if docRoot == "" {
+			docRoot = "/usr/share/doc"
+		}
+		txt, src := changelog.FetchWithDocRoot(ctx, e.Runner, docRoot, pkg, osInfo.PkgMgr, req.Online)
+		clCache[pkg] = struct {
+			text string
+			src  string
+		}{text: txt, src: src}
+		return txt, src
+	}
+
+	candidateCLPkgs := installedTargetPkgs
+	if len(candidateCLPkgs) == 0 {
+		pkgSet := make(map[string]struct{})
+		for _, f := range report.Findings {
+			if f.Package != "" {
+				pkgSet[f.Package] = struct{}{}
+			}
+		}
+		for p := range pkgSet {
+			candidateCLPkgs = append(candidateCLPkgs, p)
+		}
+		sort.Strings(candidateCLPkgs)
+	}
+
+	var verifyIndices []int
+	for i, f := range report.Findings {
+		if len(f.CVEs) == 0 {
+			continue
+		}
+		if f.Status == advisory.StatusCheckRequired ||
+			strings.Contains(f.StatusText, "관련 권고 없음") ||
+			strings.Contains(f.StatusText, "패키지 미설치") ||
+			strings.Contains(f.StatusText, "체인지로그 점검 필요") {
+			verifyIndices = append(verifyIndices, i)
+		}
+	}
+
+	if len(verifyIndices) > 0 && len(candidateCLPkgs) > 0 {
+		for idx, cPkg := range candidateCLPkgs {
+			emit(ProgressEvent{
+				Phase:     "cross_verify",
+				Label:     fmt.Sprintf("로컬 체인지로그 교차 검증 중 (%d/%d - %s)", idx+1, len(candidateCLPkgs), cPkg),
+				ItemID:    cPkg,
+				Completed: idx + 1,
+				Total:     len(candidateCLPkgs),
+			})
+			fetchCL(cPkg)
+		}
+		for _, fi := range verifyIndices {
+			f := &report.Findings[fi]
+			for _, cPkg := range candidateCLPkgs {
+				clTxt := clCache[cPkg].text
+				if clTxt == "" {
+					continue
+				}
+				blocks := changelog.ExtractBlocksList(clTxt, f.CVEs, osInfo.PkgMgr)
+				if len(blocks) > 0 {
+					f.Status = advisory.StatusResolved
+					f.StatusText = "해결됨 (Resolved - 체인지로그 패치 확인됨)"
+					if f.Package == "" {
+						f.Package = cPkg
+					}
+					f.ChangelogBlocks = blocks
+					srcTag := fmt.Sprintf("로컬 체인지로그 (%s)", cPkg)
+					f.Sources = appendUniqueStr(f.Sources, srcTag)
+					break
+				}
+			}
+		}
+	}
+
+	// [3단계] 체인지로그 보안 패치 상세 증적 추출
+	cveSet := make(map[string]struct{})
+	for _, f := range report.Findings {
+		if f.UnrelatedToPkg && len(req.TargetPackages) > 0 {
+			continue
+		}
+		for _, c := range f.CVEs {
+			cveSet[c] = struct{}{}
+		}
+	}
+	var uniqueCVEs []string
+	for c := range cveSet {
+		uniqueCVEs = append(uniqueCVEs, c)
+	}
+	sort.Strings(uniqueCVEs)
+
+	if len(uniqueCVEs) > 0 && len(candidateCLPkgs) > 0 {
+		var allMatchedLower strings.Builder
+		for idx, pkg := range candidateCLPkgs {
+			emit(ProgressEvent{
+				Phase:     "changelog",
+				Label:     fmt.Sprintf("'%s' 체인지로그 블록 추출 중 (%d/%d)", pkg, idx+1, len(candidateCLPkgs)),
+				ItemID:    pkg,
+				Completed: idx + 1,
+				Total:     len(candidateCLPkgs),
+			})
+			rawCL, src := fetchCL(pkg)
+			if rawCL == "" {
+				report.ChangelogEvidence = append(report.ChangelogEvidence, ChangelogEvidence{
+					Package: pkg,
+					Found:   false,
+					Missing: true,
+				})
+				continue
+			}
+			blocks := changelog.ExtractBlocksList(rawCL, uniqueCVEs, osInfo.PkgMgr)
+			report.ChangelogEvidence = append(report.ChangelogEvidence, ChangelogEvidence{
+				Package: pkg,
+				Source:  src,
+				Found:   len(blocks) > 0,
+				Blocks:  blocks,
+			})
+			for _, b := range blocks {
+				allMatchedLower.WriteString(strings.ToLower(b))
+				allMatchedLower.WriteByte('\n')
+			}
+			// 개별 Finding에도 관련 체인지로그 블록 매핑
+			for i := range report.Findings {
+				f := &report.Findings[i]
+				if len(f.CVEs) == 0 || len(f.ChangelogBlocks) > 0 {
+					continue
+				}
+				if f.Package == "" || packageMatches(pkg, f.Package) {
+					fBlocks := changelog.ExtractBlocksList(rawCL, f.CVEs, osInfo.PkgMgr)
+					if len(fBlocks) > 0 {
+						f.ChangelogBlocks = fBlocks
+					}
+				}
+			}
+		}
+
+		// 체인지로그에서 확인된 미확정 항목 최종 승격 (기존 patch-info 4단계 교차 반영 계승)
+		clTextLower := allMatchedLower.String()
+		if clTextLower != "" {
+			for i := range report.Findings {
+				f := &report.Findings[i]
+				if (f.Status == advisory.StatusCheckRequired ||
+					(f.Status == advisory.StatusNotAffected && (strings.Contains(f.StatusText, "관련 권고 없음") || strings.Contains(f.StatusText, "패키지 미설치")))) &&
+					strings.Contains(clTextLower, strings.ToLower(f.Advisory)) {
+					f.Status = advisory.StatusResolved
+					f.StatusText = "해결됨 (Resolved - 체인지로그 패치 확인됨)"
+				}
+			}
+		}
+	}
+
+	report.Metadata.DurationMS = time.Since(start).Milliseconds()
+	if err := report.SealIntegrity(); err != nil {
+		return nil, fmt.Errorf("무결성 해시 생성 실패: %w", err)
+	}
+	emit(ProgressEvent{Phase: "done", Label: "보안 감사 완료"})
+	return report, nil
+}
+
+func findingFromAdvisory(r advisory.Result, targetPkgs []string, online bool) Finding {
+	sources := append([]string{}, r.Sources...)
+	if len(sources) == 0 {
+		if online {
+			sources = []string{"기본 권고 파서"}
+		} else {
+			sources = []string{"오프라인 모드 (로컬 캐시/체인지로그)"}
+		}
+	}
+
+	unrelated := false
+	if len(targetPkgs) > 0 {
+		if r.Package != "" {
+			matched := false
+			for _, tp := range targetPkgs {
+				if packageMatches(tp, r.Package) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				unrelated = true
+			}
+		} else if r.Status == advisory.StatusNotAffected {
+			unrelated = true
+		}
+	}
+
+	return Finding{
+		Module:           "patch",
+		Advisory:         r.Advisory,
+		TitleShort:       r.TitleShort,
+		TitleFull:        r.TitleFull,
+		Status:           r.Status,
+		OriginalStatus:   r.Status,
+		StatusText:       r.StatusText,
+		Severity:         r.Severity,
+		CVSS:             r.CVSS,
+		Package:          r.Package,
+		InstalledVersion: r.InstalledVersion,
+		FixedVersion:     r.FixedVersion,
+		CVEs:             append([]string{}, r.CVEs...),
+		Sources:          sources,
+		Remediation:      r.Remediation,
+		ReferenceURL:     r.ReferenceURL,
+		UnrelatedToPkg:   unrelated,
+	}
+}
+
+func packageMatches(a, b string) bool {
+	if a == b {
+		return true
+	}
+	return strings.HasPrefix(a, b+"-") || strings.HasPrefix(b, a+"-")
+}
+
+func appendUniqueStr(list []string, val string) []string {
+	for _, s := range list {
+		if s == val {
+			return list
+		}
+	}
+	return append(list, val)
+}
+
+func generateReportID() string {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("rep-%d", time.Now().UnixNano())
+	}
+	return fmt.Sprintf("%s-%s", time.Now().UTC().Format("20060102-150405"), hex.EncodeToString(buf[:4]))
+}

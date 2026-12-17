@@ -1,0 +1,1136 @@
+// =======================================
+// @author : parkjunhong77@gmail.com
+// @title : 5탭 Split-Pane 보안 감사 워크벤치 뷰 및 모달 렌더러
+// @license : Apache License 2.0
+// @since : 2026-12-17
+// @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher, Arch Linux, Alpine Linux
+// =======================================
+
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/parkjunhong/secaudit/src/internal/advisory"
+	"github.com/parkjunhong/secaudit/src/internal/audit"
+	"github.com/parkjunhong/secaudit/src/internal/config"
+	"github.com/parkjunhong/secaudit/src/internal/history"
+	"github.com/parkjunhong/secaudit/src/internal/sysenv"
+)
+
+// TabID는 메인 워크벤치 5개 탭 식별자입니다.
+type TabID int
+
+// 메인 탭 상수입니다.
+const (
+	TabFindings TabID = iota
+	TabPackages
+	TabNewAudit
+	TabHistory
+	TabExport
+)
+
+// ModalKind는 현재 열린 오버레이 모달 종류입니다.
+type ModalKind int
+
+// 모달 종류 상수입니다.
+const (
+	ModalNone ModalKind = iota
+	ModalNote
+	ModalSettings
+	ModalHelp
+	ModalIssues
+	ModalQuit
+)
+
+// FilterMode는 [1] Findings 상태 필터 열거형입니다.
+type FilterMode int
+
+// 상태 필터 상수입니다.
+const (
+	FilterAll FilterMode = iota
+	FilterAction
+	FilterPending
+	FilterResolved
+	FilterWaived
+	FilterNotAffected
+	FilterCheck
+)
+
+// FilterLabel은 필터 모드에 대응하는 표시 라벨을 반환합니다.
+func FilterLabel(f FilterMode) string {
+	switch f {
+	case FilterAction:
+		return "⚠️ Action"
+	case FilterPending:
+		return "⏳ Pending"
+	case FilterResolved:
+		return "✅ Resolved"
+	case FilterWaived:
+		return "🏷️ Waived"
+	case FilterNotAffected:
+		return "➖ N/A"
+	case FilterCheck:
+		return "❓ Check"
+	default:
+		return "All"
+	}
+}
+
+// SortMode는 [1] Findings 정렬 기준입니다.
+type SortMode int
+
+// 정렬 기준 상수입니다.
+const (
+	SortStatusSeverity SortMode = iota
+	SortSeverity
+	SortPackage
+	SortAdvisory
+)
+
+// SortLabel은 정렬 모드 라벨을 반환합니다.
+func SortLabel(s SortMode) string {
+	switch s {
+	case SortSeverity:
+		return "심각도순"
+	case SortPackage:
+		return "패키지순"
+	case SortAdvisory:
+		return "권고ID순"
+	default:
+		return "상태+심각도순"
+	}
+}
+
+// HitRegion은 마우스 클릭 판정용 좌표 영역입니다.
+type HitRegion struct {
+	Rect PanelRect
+	ID   int
+}
+
+// HitMap은 1회 렌더링 후 마우스 이벤트 라우팅에 사용되는 영역 좌표 집합입니다.
+type HitMap struct {
+	IssuesBadge PanelRect
+	Tabs        []HitRegion
+	Filters     []HitRegion
+	LeftPane    PanelRect
+	RightPane   PanelRect
+	ListRows    []HitRegion
+}
+
+// RenderState는 UI 렌더러가 화면을 그리기 위해 참조하는 순수 읽기 전용 스냅샷입니다.
+type RenderState struct {
+	Theme        Theme
+	VersionTitle string
+	OSInfo       sysenv.OSInfo
+	OnlineMode   bool
+	ActiveTab    TabID
+	FocusRight   bool
+	SplitRatio   float64
+	Now          time.Time
+
+	Busy         bool
+	BusyMessage  string
+	SpinnerFrame int
+	Toast        string
+	ToastIsError bool
+
+	Report          *audit.AuditReport
+	FilteredIndices []int
+	Filter          FilterMode
+	Sort            SortMode
+	SearchQuery     string
+	SearchActive    bool
+	FindingCursor   int
+	FindingScroll   int
+	DetailScroll    int
+
+	// [2] Packages
+	Packages        []sysenv.PackageInfo
+	PkgCursor       int
+	PkgScroll       int
+	PkgChangelog    string
+	PkgChangelogPkg string
+	PkgDetailScroll int
+
+	// [3] New Audit Form
+	FormFocus       int // 0: OSS/CVE 입력, 1: 패키지 입력, 2: 온라인/오프라인 토글, 3: 타깃 감사 실행, 4: 전체 시스템 스캔
+	FormOSSInput    string
+	FormPkgInput    string
+	FormExtractedID []string
+
+	// [4] History & Diff
+	HistoryEntries []history.Entry
+	HistoryCursor  int
+	HistoryScroll  int
+	BaselineID     string
+	DiffResult     *audit.DiffResult
+	DiffScroll     int
+
+	// [5] Export
+	ExportFormatIdx int
+	ExportFormats   []string
+	ExportPath      string
+	ExportField     int // 0: 포맷, 1: 경로, 2: 실행 버튼
+	LastExportMsg   string
+
+	// Modal 상태
+	Modal         ModalKind
+	NoteField     int // 0: 소견, 1: 예외사유, 2: 기한, 3: 예외승인 토글
+	NoteText      string
+	WaiverReason  string
+	WaiverUntil   string
+	WaiverEnabled bool
+	SettingsField int
+	ConfigCopy    config.Config
+}
+
+var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+// Render는 전체 TUI 화면을 screen에 그리고 마우스 히트맵을 반환합니다.
+func Render(screen tcell.Screen, st RenderState) HitMap {
+	var hm HitMap
+	if screen == nil {
+		return hm
+	}
+	w, h := screen.Size()
+	if w < 40 || h < 12 {
+		screen.Clear()
+		DrawString(screen, 1, 1, "터미널 크기가 너무 작습니다 (최소 40x12 필요).", st.Theme.StatusErr)
+		return hm
+	}
+
+	FillRect(screen, PanelRect{X: 0, Y: 0, W: w, H: h}, st.Theme.Base)
+
+	hm.IssuesBadge = renderHeader(screen, w, st)
+	hm.Tabs = renderTabBar(screen, w, st)
+
+	bodyRect := PanelRect{X: 0, Y: 2, W: w, H: h - 4}
+	switch st.ActiveTab {
+	case TabFindings:
+		renderFindingsTab(screen, bodyRect, st, &hm)
+	case TabPackages:
+		renderPackagesTab(screen, bodyRect, st, &hm)
+	case TabNewAudit:
+		renderNewAuditTab(screen, bodyRect, st)
+	case TabHistory:
+		renderHistoryTab(screen, bodyRect, st, &hm)
+	case TabExport:
+		renderExportTab(screen, bodyRect, st)
+	}
+
+	renderActionAndFooter(screen, w, h, st)
+
+	if st.Modal != ModalNone {
+		renderModal(screen, w, h, st)
+	}
+	return hm
+}
+
+func renderHeader(screen tcell.Screen, w int, st RenderState) PanelRect {
+	FillRect(screen, PanelRect{X: 0, Y: 0, W: w, H: 1}, st.Theme.Header)
+
+	host := st.OSInfo.Hostname
+	osDesc := st.OSInfo.OSDesc
+	if st.Report != nil && st.Report.Metadata.Hostname != "" {
+		host = st.Report.Metadata.Hostname
+		if st.Report.Metadata.OSInfo.OSDesc != "" {
+			osDesc = st.Report.Metadata.OSInfo.OSDesc
+		}
+	}
+	mode := "Online"
+	if !st.OnlineMode {
+		mode = "Offline"
+	}
+	clock := st.Now.Format("2006-01-02 15:04")
+	left := fmt.Sprintf(" 🛡️ %s │ %s (%s) │ Mode: %s │ %s", st.VersionTitle, host, osDesc, mode, clock)
+	if st.Busy {
+		frame := spinnerFrames[st.SpinnerFrame%len(spinnerFrames)]
+		left = fmt.Sprintf(" %s %s │ %s", frame, st.BusyMessage, st.VersionTitle)
+	}
+
+	issuesTxt := " [Issues] "
+	issuesW := DisplayWidth(issuesTxt)
+	issuesX := w - issuesW
+	if issuesX < 0 {
+		issuesX = 0
+	}
+
+	DrawString(screen, 0, 0, TruncateDisplay(left, issuesX-1, "…"), st.Theme.Header)
+	DrawString(screen, issuesX, 0, issuesTxt, st.Theme.HeaderIssues)
+	return PanelRect{X: issuesX, Y: 0, W: issuesW, H: 1}
+}
+
+func renderTabBar(screen tcell.Screen, w int, st RenderState) []HitRegion {
+	FillRect(screen, PanelRect{X: 0, Y: 1, W: w, H: 1}, st.Theme.ActionBar)
+
+	findCnt := 0
+	if st.Report != nil {
+		findCnt = len(st.Report.Findings)
+	}
+	labels := []string{
+		fmt.Sprintf(" [1] Findings (%d) ", findCnt),
+		fmt.Sprintf(" [2] Packages (%d) ", len(st.Packages)),
+		" [3] New Audit ",
+		fmt.Sprintf(" [4] History & Diff (%d) ", len(st.HistoryEntries)),
+		" [5] Export ",
+	}
+
+	x := 1
+	regions := make([]HitRegion, 0, len(labels))
+	for i, lbl := range labels {
+		tw := DisplayWidth(lbl)
+		style := st.Theme.TabInactive
+		if TabID(i) == st.ActiveTab {
+			style = st.Theme.TabActive
+		}
+		DrawString(screen, x, 1, lbl, style)
+		regions = append(regions, HitRegion{
+			Rect: PanelRect{X: x, Y: 1, W: tw, H: 1},
+			ID:   i,
+		})
+		x += tw + 1
+	}
+	return regions
+}
+
+func renderFindingsTab(screen tcell.Screen, area PanelRect, st RenderState, hm *HitMap) {
+	// 상단 1줄: 상태 필터바 + 검색 + 정렬
+	filterBar := PanelRect{X: area.X, Y: area.Y, W: area.W, H: 1}
+	FillRect(screen, filterBar, st.Theme.ActionBar)
+
+	var sum audit.ReportSummary
+	if st.Report != nil {
+		sum = st.Report.Summary
+	}
+	filters := []struct {
+		mode FilterMode
+		text string
+	}{
+		{FilterAll, fmt.Sprintf(" All:%d ", sum.Total)},
+		{FilterAction, fmt.Sprintf(" ⚠️ Action:%d ", sum.ActionRequired)},
+		{FilterPending, fmt.Sprintf(" ⏳ Pending:%d ", sum.PendingVendor)},
+		{FilterResolved, fmt.Sprintf(" ✅ Resolved:%d ", sum.Resolved)},
+		{FilterWaived, fmt.Sprintf(" 🏷️ Waived:%d ", sum.Waived)},
+		{FilterNotAffected, fmt.Sprintf(" ➖ N/A:%d ", sum.NotAffected)},
+		{FilterCheck, fmt.Sprintf(" ❓ Check:%d ", sum.CheckRequired)},
+	}
+
+	x := area.X + 1
+	for _, f := range filters {
+		fw := DisplayWidth(f.text)
+		if x+fw >= area.W-20 {
+			break
+		}
+		style := st.Theme.FilterInactive
+		if st.Filter == f.mode {
+			style = st.Theme.FilterActive
+		}
+		DrawString(screen, x, area.Y, f.text, style)
+		hm.Filters = append(hm.Filters, HitRegion{
+			Rect: PanelRect{X: x, Y: area.Y, W: fw, H: 1},
+			ID:   int(f.mode),
+		})
+		x += fw + 1
+	}
+
+	rightMeta := fmt.Sprintf("Sort:%s │ /%s", SortLabel(st.Sort), st.SearchQuery)
+	if st.SearchActive {
+		rightMeta += "█"
+	}
+	rw := DisplayWidth(rightMeta)
+	if area.W-rw-1 > x {
+		sStyle := st.Theme.ActionBar
+		if st.SearchActive {
+			sStyle = st.Theme.InputFocused
+		}
+		DrawString(screen, area.W-rw-1, area.Y, rightMeta, sStyle)
+	}
+
+	// 좌우 Split-Pane
+	paneY := area.Y + 1
+	paneH := area.H - 1
+	if paneH < 4 {
+		return
+	}
+	leftW := int(float64(area.W) * st.SplitRatio)
+	if leftW < 34 {
+		leftW = 34
+	}
+	if leftW > area.W-30 {
+		leftW = area.W / 2
+	}
+	rightW := area.W - leftW
+
+	leftRect := PanelRect{X: area.X, Y: paneY, W: leftW, H: paneH}
+	rightRect := PanelRect{X: area.X + leftW, Y: paneY, W: rightW, H: paneH}
+	hm.LeftPane = leftRect
+	hm.RightPane = rightRect
+
+	leftBorder := st.Theme.Border
+	rightBorder := st.Theme.Border
+	if !st.FocusRight {
+		leftBorder = st.Theme.BorderFocus
+	} else {
+		rightBorder = st.Theme.BorderFocus
+	}
+
+	DrawBox(screen, leftRect, leftBorder, fmt.Sprintf("취약점 목록 (%d)", len(st.FilteredIndices)), leftBorder)
+	DrawBox(screen, rightRect, rightBorder, "상세 분석 · 체인지로그 증적 · 조치 가이드", rightBorder)
+
+	// 좌측 테이블 헤더
+	innerW := leftRect.W - 2
+	colY := leftRect.Y + 1
+	if innerW > 20 && leftRect.H > 3 {
+		hdr := formatFindingHeader(innerW)
+		DrawString(screen, leftRect.X+1, colY, hdr, st.Theme.ColHeader)
+	}
+
+	visibleRows := leftRect.H - 3
+	if st.Report == nil || len(st.FilteredIndices) == 0 {
+		msg := "표시할 점검 항목이 없습니다. [3] New Audit 또는 [r] 전체 스캔을 실행하세요."
+		DrawString(screen, leftRect.X+2, leftRect.Y+3, TruncateDisplay(msg, innerW-2, "…"), st.Theme.Dim)
+	} else {
+		for row := 0; row < visibleRows; row++ {
+			idx := st.FindingScroll + row
+			if idx >= len(st.FilteredIndices) {
+				break
+			}
+			f := st.Report.Findings[st.FilteredIndices[idx]]
+			y := leftRect.Y + 2 + row
+			selected := idx == st.FindingCursor
+			rowStyle := st.Theme.Base
+			if selected {
+				if st.FocusRight {
+					rowStyle = st.Theme.RowSelectedDim
+				} else {
+					rowStyle = st.Theme.RowSelected
+				}
+			}
+			FillRect(screen, PanelRect{X: leftRect.X + 1, Y: y, W: innerW, H: 1}, rowStyle)
+			line := formatFindingRow(f, innerW, selected)
+			DrawString(screen, leftRect.X+1, y, line, rowStyle)
+			hm.ListRows = append(hm.ListRows, HitRegion{
+				Rect: PanelRect{X: leftRect.X + 1, Y: y, W: innerW, H: 1},
+				ID:   idx,
+			})
+		}
+	}
+
+	// 우측 상세 패널
+	renderFindingDetail(screen, rightRect, st)
+}
+
+func formatFindingHeader(w int) string {
+	idW, pkgW, sevW := calcFindingCols(w)
+	return "  " + PadDisplay("ADVISORY / CVE", idW) + " " + PadDisplay("PACKAGE", pkgW) + " " + PadDisplay("SEV", sevW) + " STATUS"
+}
+
+func formatFindingRow(f audit.Finding, w int, selected bool) string {
+	idW, pkgW, sevW := calcFindingCols(w)
+	prefix := "  "
+	if selected {
+		prefix = "▶ "
+	}
+	pkg := f.Package
+	if pkg == "" {
+		pkg = "-"
+	}
+	sev := shortSeverity(f.Severity)
+	stShort := advisory.StatusEmoji(f.Status) + " " + shortStatus(f.Status)
+	return TruncateDisplay(
+		prefix+PadDisplay(f.Advisory, idW)+" "+PadDisplay(pkg, pkgW)+" "+PadDisplay(sev, sevW)+" "+stShort,
+		w, "…",
+	)
+}
+
+func calcFindingCols(w int) (idW, pkgW, sevW int) {
+	sevW = 5
+	idW = 16
+	pkgW = w - idW - sevW - 14
+	if pkgW < 8 {
+		pkgW = 8
+		idW = maxInt(10, w-pkgW-sevW-12)
+	}
+	return idW, pkgW, sevW
+}
+
+func shortSeverity(s advisory.Severity) string {
+	switch s {
+	case advisory.SeverityCritical:
+		return "CRIT"
+	case advisory.SeverityHigh:
+		return "HIGH"
+	case advisory.SeverityMedium:
+		return "MED"
+	case advisory.SeverityLow:
+		return "LOW"
+	default:
+		return "UNK"
+	}
+}
+
+func shortStatus(s advisory.FindingStatus) string {
+	switch s {
+	case advisory.StatusResolved:
+		return "완료"
+	case advisory.StatusActionRequired:
+		return "조치"
+	case advisory.StatusPendingVendor:
+		return "대기"
+	case advisory.StatusNotAffected:
+		return "N/A"
+	case advisory.StatusWaived:
+		return "예외"
+	default:
+		return "확인"
+	}
+}
+
+func renderFindingDetail(screen tcell.Screen, rect PanelRect, st RenderState) {
+	innerW := rect.W - 4
+	innerH := rect.H - 2
+	if innerW < 10 || innerH < 2 {
+		return
+	}
+	if st.Report == nil || len(st.FilteredIndices) == 0 || st.FindingCursor < 0 || st.FindingCursor >= len(st.FilteredIndices) {
+		DrawString(screen, rect.X+2, rect.Y+2, "좌측 목록에서 취약점 항목을 선택하면 상세 내역이 표시됩니다.", st.Theme.Dim)
+		return
+	}
+
+	f := st.Report.Findings[st.FilteredIndices[st.FindingCursor]]
+	type detailLine struct {
+		text  string
+		style tcell.Style
+		hlCVE bool
+	}
+	var lines []detailLine
+	addWrapped := func(prefix, text string, style tcell.Style, hl bool) {
+		wrapped := WrapText(prefix+text, innerW)
+		for _, wl := range wrapped {
+			lines = append(lines, detailLine{text: wl, style: style, hlCVE: hl})
+		}
+	}
+
+	addWrapped("", fmt.Sprintf("📢 [%s] %s", f.Advisory, f.TitleFull), st.Theme.Accent, false)
+	lines = append(lines, detailLine{text: strings.Repeat("─", minInt(innerW, 64)), style: st.Theme.Dim})
+
+	stStyle := statusStyle(st.Theme, f.Status)
+	addWrapped("상태     : ", fmt.Sprintf("%s %s", advisory.StatusEmoji(f.Status), f.StatusText), stStyle, false)
+	sevText := strings.ToUpper(string(f.Severity))
+	if f.CVSS > 0 {
+		sevText = fmt.Sprintf("%s (CVSS %.1f)", sevText, f.CVSS)
+	}
+	addWrapped("심각도   : ", sevText, severityStyle(st.Theme, f.Severity), false)
+	if f.Package != "" {
+		addWrapped("패키지   : ", f.Package, st.Theme.Base, false)
+	}
+	if f.InstalledVersion != "" || f.FixedVersion != "" {
+		addWrapped("버전     : ", fmt.Sprintf("설치 %s  →  수정 %s", dashEmpty(f.InstalledVersion), dashEmpty(f.FixedVersion)), st.Theme.Base, false)
+	}
+	if len(f.CVEs) > 0 {
+		addWrapped("연관 CVE : ", strings.Join(f.CVEs, ", "), st.Theme.Base, true)
+	}
+	if len(f.Sources) > 0 {
+		addWrapped("판정 근거: ", strings.Join(f.Sources, ", "), st.Theme.Dim, false)
+	}
+	if f.ReferenceURL != "" {
+		addWrapped("참고 URL : ", f.ReferenceURL, st.Theme.Dim, false)
+	}
+
+	lines = append(lines, detailLine{text: "", style: st.Theme.Base})
+	lines = append(lines, detailLine{text: "🔒 체인지로그 / 패치 증적:", style: st.Theme.ColHeader})
+	if len(f.ChangelogBlocks) > 0 {
+		for _, blk := range f.ChangelogBlocks {
+			for _, bl := range WrapText(strings.TrimRight(blk, "\n"), innerW-2) {
+				lines = append(lines, detailLine{text: "  " + bl, style: st.Theme.Base, hlCVE: true})
+			}
+		}
+	} else {
+		lines = append(lines, detailLine{text: "  (현재 설치 버전 체인지로그에서 매칭된 CVE 블록 없음)", style: st.Theme.Dim})
+	}
+
+	lines = append(lines, detailLine{text: "", style: st.Theme.Base})
+	lines = append(lines, detailLine{text: "💡 권고 조치 명령 ([c] 클립보드 복사, Read-Only):", style: st.Theme.ColHeader})
+	if f.Remediation != "" {
+		addWrapped("  ", f.Remediation, st.Theme.StatusOK, false)
+	} else {
+		lines = append(lines, detailLine{text: "  (추가 조치 불필요 또는 수동 확인 대상)", style: st.Theme.Dim})
+	}
+
+	lines = append(lines, detailLine{text: "", style: st.Theme.Base})
+	lines = append(lines, detailLine{text: "📝 감사자 소견 / 예외 승인 ([n] 편집):", style: st.Theme.ColHeader})
+	if f.Waiver != nil && (f.Waiver.AuditorNote != "" || f.Waiver.Reason != "" || f.Waiver.Waived) {
+		if f.Waiver.Waived {
+			addWrapped("  [예외 승인됨] ", fmt.Sprintf("사유: %s | 기한: %s", dashEmpty(f.Waiver.Reason), dashEmpty(f.Waiver.Until)), st.Theme.StatusWaived, false)
+		}
+		if f.Waiver.AuditorNote != "" {
+			addWrapped("  소견: ", f.Waiver.AuditorNote, st.Theme.Base, false)
+		}
+	} else {
+		lines = append(lines, detailLine{text: "  (기록된 감사자 소견 없음 — [n] 키로 소견/예외 작성)", style: st.Theme.Dim})
+	}
+
+	scroll := st.DetailScroll
+	maxScroll := len(lines) - innerH
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if scroll > maxScroll {
+		scroll = maxScroll
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+
+	for row := 0; row < innerH; row++ {
+		idx := scroll + row
+		if idx >= len(lines) {
+			break
+		}
+		ln := lines[idx]
+		y := rect.Y + 1 + row
+		if ln.hlCVE {
+			DrawStringHighlightCVE(screen, rect.X+2, y, innerW, ln.text, ln.style, st.Theme.HighlightCVE)
+		} else {
+			DrawString(screen, rect.X+2, y, TruncateDisplay(ln.text, innerW, "…"), ln.style)
+		}
+	}
+}
+
+func renderPackagesTab(screen tcell.Screen, area PanelRect, st RenderState, hm *HitMap) {
+	bar := PanelRect{X: area.X, Y: area.Y, W: area.W, H: 1}
+	FillRect(screen, bar, st.Theme.ActionBar)
+	searchInfo := fmt.Sprintf(" 설치 패키지 인벤토리 (%d개) │ [/] 검색: %s", len(st.Packages), st.SearchQuery)
+	if st.SearchActive {
+		searchInfo += "█"
+	}
+	DrawString(screen, area.X+1, area.Y, searchInfo, st.Theme.ActionBar)
+
+	paneY := area.Y + 1
+	paneH := area.H - 1
+	leftW := int(float64(area.W) * 0.45)
+	if leftW < 32 {
+		leftW = 32
+	}
+	rightW := area.W - leftW
+	leftRect := PanelRect{X: area.X, Y: paneY, W: leftW, H: paneH}
+	rightRect := PanelRect{X: area.X + leftW, Y: paneY, W: rightW, H: paneH}
+	hm.LeftPane = leftRect
+	hm.RightPane = rightRect
+
+	lb, rb := st.Theme.BorderFocus, st.Theme.Border
+	if st.FocusRight {
+		lb, rb = st.Theme.Border, st.Theme.BorderFocus
+	}
+	DrawBox(screen, leftRect, lb, "패키지 목록 ([Enter] 체인지로그 조회)", lb)
+	clTitle := "체인지로그 미리보기"
+	if st.PkgChangelogPkg != "" {
+		clTitle = "체인지로그: " + st.PkgChangelogPkg
+	}
+	DrawBox(screen, rightRect, rb, clTitle, rb)
+
+	innerW := leftRect.W - 2
+	DrawString(screen, leftRect.X+1, leftRect.Y+1, "  "+PadDisplay("PACKAGE", innerW/2)+" "+PadDisplay("VERSION", innerW-innerW/2-3), st.Theme.ColHeader)
+	vis := leftRect.H - 3
+	for row := 0; row < vis; row++ {
+		idx := st.PkgScroll + row
+		if idx >= len(st.Packages) {
+			break
+		}
+		p := st.Packages[idx]
+		y := leftRect.Y + 2 + row
+		selected := idx == st.PkgCursor
+		rowSt := st.Theme.Base
+		if selected {
+			rowSt = st.Theme.RowSelected
+		}
+		FillRect(screen, PanelRect{X: leftRect.X + 1, Y: y, W: innerW, H: 1}, rowSt)
+		pfx := "  "
+		if selected {
+			pfx = "▶ "
+		}
+		line := pfx + PadDisplay(p.Name, innerW/2) + " " + PadDisplay(p.Version, innerW-innerW/2-3)
+		DrawString(screen, leftRect.X+1, y, TruncateDisplay(line, innerW, "…"), rowSt)
+		hm.ListRows = append(hm.ListRows, HitRegion{Rect: PanelRect{X: leftRect.X + 1, Y: y, W: innerW, H: 1}, ID: idx})
+	}
+
+	rInnerW := rightRect.W - 4
+	rInnerH := rightRect.H - 2
+	if st.PkgChangelog == "" {
+		DrawString(screen, rightRect.X+2, rightRect.Y+2, "패키지를 선택하고 [Enter]를 누르면 체인지로그를 표시합니다.", st.Theme.Dim)
+		return
+	}
+	lines := WrapText(st.PkgChangelog, rInnerW)
+	sc := st.PkgDetailScroll
+	if sc > len(lines)-rInnerH {
+		sc = maxInt(0, len(lines)-rInnerH)
+	}
+	for row := 0; row < rInnerH; row++ {
+		idx := sc + row
+		if idx >= len(lines) {
+			break
+		}
+		DrawStringHighlightCVE(screen, rightRect.X+2, rightRect.Y+1+row, rInnerW, lines[idx], st.Theme.Base, st.Theme.HighlightCVE)
+	}
+}
+
+func renderNewAuditTab(screen tcell.Screen, area PanelRect, st RenderState) {
+	DrawBox(screen, area, st.Theme.BorderFocus, "새 보안 감사 실행 (New Audit Workbench)", st.Theme.BorderFocus)
+	x := area.X + 3
+	y := area.Y + 2
+	maxW := area.W - 6
+
+	DrawString(screen, x, y, "보안 공지 메일/텍스트에서 USN·RHSA·DSA·CVE 목록을 그대로 붙여넣으면 자동 추출됩니다.", st.Theme.Dim)
+	y += 2
+
+	fieldStyle := func(idx int) tcell.Style {
+		if st.FormFocus == idx {
+			return st.Theme.InputFocused
+		}
+		return st.Theme.InputNormal
+	}
+
+	DrawString(screen, x, y, "1) OS 권고번호 / CVE 목록 (공백·콤마·자유 텍스트 입력):", st.Theme.ColHeader)
+	y++
+	val0 := st.FormOSSInput
+	if st.FormFocus == 0 {
+		val0 += "█"
+	}
+	FillRect(screen, PanelRect{X: x, Y: y, W: maxW, H: 1}, fieldStyle(0))
+	DrawString(screen, x+1, y, TruncateDisplay(val0, maxW-2, "…"), fieldStyle(0))
+	y++
+	if len(st.FormExtractedID) > 0 {
+		ext := fmt.Sprintf("   ↳ 자동 추출됨 (%d건): %s", len(st.FormExtractedID), strings.Join(st.FormExtractedID, ", "))
+		DrawString(screen, x, y, TruncateDisplay(ext, maxW, "…"), st.Theme.StatusOK)
+	} else {
+		DrawString(screen, x, y, "   ↳ 예시: USN-6900-1, RHSA-2024:1234, CVE-2024-5535", st.Theme.Dim)
+	}
+	y += 2
+
+	DrawString(screen, x, y, "2) 대상 패키지명 (선택, 공백 또는 콤마 구분):", st.Theme.ColHeader)
+	y++
+	val1 := st.FormPkgInput
+	if st.FormFocus == 1 {
+		val1 += "█"
+	}
+	FillRect(screen, PanelRect{X: x, Y: y, W: maxW, H: 1}, fieldStyle(1))
+	DrawString(screen, x+1, y, TruncateDisplay(val1, maxW-2, "…"), fieldStyle(1))
+	y += 2
+
+	modeLabel := "온라인 (공식 보안 API + 로컬 체인지로그)"
+	if !st.OnlineMode {
+		modeLabel = "오프라인 (폐쇄망 로컬 캐시·체인지로그 전용)"
+	}
+	DrawString(screen, x, y, "3) 조회 모드 ([Enter/Space] 전환): ", st.Theme.ColHeader)
+	DrawString(screen, x+35, y, " "+modeLabel+" ", fieldStyle(2))
+	y += 2
+
+	btnTarget := " [ ▶ 지정 권고/패키지 정밀 감사 실행 ] "
+	btnFull := " [ 🛡️ 전체 시스템 보안 패치 자동 스캔 (--scan) ] "
+	DrawString(screen, x, y, btnTarget, fieldStyle(3))
+	DrawString(screen, x+DisplayWidth(btnTarget)+3, y, btnFull, fieldStyle(4))
+	y += 2
+
+	DrawString(screen, x, y, "조작: [↑↓/Tab] 항목 이동  [Enter] 실행/토글  [Esc] Findings 탭으로 복귀", st.Theme.Dim)
+}
+
+func renderHistoryTab(screen tcell.Screen, area PanelRect, st RenderState, hm *HitMap) {
+	leftW := int(float64(area.W) * 0.46)
+	if leftW < 36 {
+		leftW = 36
+	}
+	rightW := area.W - leftW
+	leftRect := PanelRect{X: area.X, Y: area.Y, W: leftW, H: area.H}
+	rightRect := PanelRect{X: area.X + leftW, Y: area.Y, W: rightW, H: area.H}
+	hm.LeftPane = leftRect
+	hm.RightPane = rightRect
+
+	lb, rb := st.Theme.BorderFocus, st.Theme.Border
+	if st.FocusRight {
+		lb, rb = st.Theme.Border, st.Theme.BorderFocus
+	}
+	DrawBox(screen, leftRect, lb, "감사 이력 스냅샷 ([Enter]열기 [b]기준 [d]비교 [x]삭제)", lb)
+	DrawBox(screen, rightRect, rb, "시점 간 Diff 비교 결과 (+신규 / -해결 / =지속)", rb)
+
+	innerW := leftRect.W - 2
+	DrawString(screen, leftRect.X+1, leftRect.Y+1, "  "+PadDisplay("SCANNED AT", 17)+" "+PadDisplay("HOST", 12)+" "+PadDisplay("TOT/ACT", 9)+" TYPE", st.Theme.ColHeader)
+
+	if len(st.HistoryEntries) == 0 {
+		DrawString(screen, leftRect.X+2, leftRect.Y+3, "저장된 이력이 없습니다. [s] 키로 현재 결과를 저장하세요.", st.Theme.Dim)
+	} else {
+		vis := leftRect.H - 3
+		for row := 0; row < vis; row++ {
+			idx := st.HistoryScroll + row
+			if idx >= len(st.HistoryEntries) {
+				break
+			}
+			e := st.HistoryEntries[idx]
+			y := leftRect.Y + 2 + row
+			selected := idx == st.HistoryCursor
+			rowSt := st.Theme.Base
+			if selected {
+				rowSt = st.Theme.RowSelected
+			}
+			FillRect(screen, PanelRect{X: leftRect.X + 1, Y: y, W: innerW, H: 1}, rowSt)
+			mark := "  "
+			if e.ReportID == st.BaselineID {
+				mark = "★ "
+			} else if selected {
+				mark = "▶ "
+			}
+			ts := e.ScannedAt.Local().Format("2006-01-02 15:04")
+			stat := fmt.Sprintf("%d/%d", e.Total, e.ActionRequired)
+			line := mark + PadDisplay(ts, 17) + " " + PadDisplay(e.Hostname, 12) + " " + PadDisplay(stat, 9) + " " + e.ScanType
+			DrawString(screen, leftRect.X+1, y, TruncateDisplay(line, innerW, "…"), rowSt)
+			hm.ListRows = append(hm.ListRows, HitRegion{Rect: PanelRect{X: leftRect.X + 1, Y: y, W: innerW, H: 1}, ID: idx})
+		}
+	}
+
+	rInnerW := rightRect.W - 4
+	rInnerH := rightRect.H - 2
+	if st.DiffResult == nil {
+		DrawString(screen, rightRect.X+2, rightRect.Y+2, "1) 기준 스냅샷에서 [b] 키를 눌러 기준(Old)으로 지정", st.Theme.Dim)
+		DrawString(screen, rightRect.X+2, rightRect.Y+3, "2) 비교할 스냅샷에서 [d] 키를 눌러 시점 간 변화량을 확인하세요.", st.Theme.Dim)
+		if st.BaselineID != "" {
+			DrawString(screen, rightRect.X+2, rightRect.Y+5, "현재 지정된 기준(Old): "+st.BaselineID, st.Theme.Accent)
+		}
+		return
+	}
+
+	diff := st.DiffResult
+	type dLine struct {
+		text  string
+		style tcell.Style
+	}
+	var lines []dLine
+	lines = append(lines, dLine{
+		text:  fmt.Sprintf("Old: %s (%s) → New: %s (%s)", diff.OldReportID, diff.OldScannedAt.Local().Format("01-02 15:04"), diff.NewReportID, diff.NewScannedAt.Local().Format("01-02 15:04")),
+		style: st.Theme.Accent,
+	})
+	lines = append(lines, dLine{
+		text:  fmt.Sprintf("+신규: %d건  |  -조치완료: %d건  |  =미조치지속: %d건  |  ~변경: %d건", diff.AddedCount, diff.ResolvedCnt, diff.PersistedCnt, diff.ChangedCount),
+		style: st.Theme.ColHeader,
+	})
+	lines = append(lines, dLine{text: strings.Repeat("─", minInt(rInnerW, 64)), style: st.Theme.Dim})
+
+	if len(diff.Items) == 0 {
+		lines = append(lines, dLine{text: "(두 시점 간 취약점 변화가 없습니다)", style: st.Theme.StatusOK})
+	} else {
+		for _, it := range diff.Items {
+			var pfx string
+			var stCol tcell.Style
+			switch it.Kind {
+			case audit.DiffAdded:
+				pfx = "+ 신규"
+				stCol = st.Theme.StatusErr
+			case audit.DiffResolved:
+				pfx = "- 해결"
+				stCol = st.Theme.StatusOK
+			case audit.DiffPersisted:
+				pfx = fmt.Sprintf("= 지속(%dd)", it.DaysPersisted)
+				stCol = st.Theme.StatusWarn
+			default:
+				pfx = "~ 변경"
+				stCol = st.Theme.Dim
+			}
+			lines = append(lines, dLine{
+				text:  fmt.Sprintf("[%-10s] %-16s %-12s %s", pfx, it.Advisory, dashEmpty(it.Package), it.Title),
+				style: stCol,
+			})
+		}
+	}
+
+	sc := st.DiffScroll
+	if sc > len(lines)-rInnerH {
+		sc = maxInt(0, len(lines)-rInnerH)
+	}
+	for row := 0; row < rInnerH; row++ {
+		idx := sc + row
+		if idx >= len(lines) {
+			break
+		}
+		DrawString(screen, rightRect.X+2, rightRect.Y+1+row, TruncateDisplay(lines[idx].text, rInnerW, "…"), lines[idx].style)
+	}
+}
+
+func renderExportTab(screen tcell.Screen, area PanelRect, st RenderState) {
+	DrawBox(screen, area, st.Theme.BorderFocus, "감사 증적 내보내기 (Multi-Format Export)", st.Theme.BorderFocus)
+	x := area.X + 3
+	y := area.Y + 2
+	maxW := area.W - 6
+
+	if st.Report == nil {
+		DrawString(screen, x, y, "내보낼 감사 보고서가 없습니다. 먼저 [3] New Audit 또는 [r] 전체 스캔을 실행하세요.", st.Theme.StatusWarn)
+		return
+	}
+
+	DrawString(screen, x, y, fmt.Sprintf("대상 보고서: %s (%s, 총 %d건, SHA-256: %s…)",
+		st.Report.Metadata.ReportID, st.Report.Metadata.Hostname, len(st.Report.Findings), truncateHash(st.Report.Integrity.SHA256)), st.Theme.Accent)
+	y += 2
+
+	DrawString(screen, x, y, "1) 출력 포맷 ([←/→] 선택):", st.Theme.ColHeader)
+	y++
+	fx := x
+	for i, f := range st.ExportFormats {
+		lbl := " " + strings.ToUpper(f) + " "
+		style := st.Theme.FilterInactive
+		if i == st.ExportFormatIdx {
+			if st.ExportField == 0 {
+				style = st.Theme.TabActive
+			} else {
+				style = st.Theme.FilterActive
+			}
+		}
+		DrawString(screen, fx, y, lbl, style)
+		fx += DisplayWidth(lbl) + 1
+	}
+	y += 2
+
+	DrawString(screen, x, y, "2) 저장 파일 경로:", st.Theme.ColHeader)
+	y++
+	pStyle := st.Theme.InputNormal
+	pVal := st.ExportPath
+	if st.ExportField == 1 {
+		pStyle = st.Theme.InputFocused
+		pVal += "█"
+	}
+	FillRect(screen, PanelRect{X: x, Y: y, W: maxW, H: 1}, pStyle)
+	DrawString(screen, x+1, y, TruncateDisplay(pVal, maxW-2, "…"), pStyle)
+	y += 2
+
+	bStyle := st.Theme.InputNormal
+	if st.ExportField == 2 {
+		bStyle = st.Theme.TabActive
+	}
+	DrawString(screen, x, y, " [ 💾 감사 보고서 파일 생성 및 저장 (Enter) ] ", bStyle)
+	y += 2
+
+	if st.LastExportMsg != "" {
+		DrawString(screen, x, y, TruncateDisplay(st.LastExportMsg, maxW, "…"), st.Theme.StatusOK)
+	}
+}
+
+func renderActionAndFooter(screen tcell.Screen, w, h int, st RenderState) {
+	// 하단 위 1줄: 토스트 또는 상태 안내바
+	toastY := h - 2
+	FillRect(screen, PanelRect{X: 0, Y: toastY, W: w, H: 1}, st.Theme.ActionBar)
+	if st.Toast != "" {
+		ts := st.Theme.StatusOK
+		if st.ToastIsError {
+			ts = st.Theme.StatusErr
+		}
+		DrawString(screen, 1, toastY, TruncateDisplay(st.Toast, w-2, "…"), ts)
+	} else if st.Report != nil {
+		info := fmt.Sprintf(" Report: %s │ 조치필요:%d 대기:%d 완료:%d 예외:%d │ SHA256:%s",
+			st.Report.Metadata.ReportID, st.Report.Summary.ActionRequired, st.Report.Summary.PendingVendor,
+			st.Report.Summary.Resolved, st.Report.Summary.Waived, truncateHash(st.Report.Integrity.SHA256))
+		DrawString(screen, 1, toastY, TruncateDisplay(info, w-2, "…"), st.Theme.ActionBar)
+	} else {
+		DrawString(screen, 1, toastY, " 준비 완료 — [r] 전체 보안 패치 스캔  [3] 권고번호/CVE 입력  [4] 이력 열람  [F3] 설정", st.Theme.Dim)
+	}
+
+	// 최하단 1줄: 단축키 힌트 + 우측 제작자 배지 (dockmon 디자인 일관성)
+	footerY := h - 1
+	FillRect(screen, PanelRect{X: 0, Y: footerY, W: w, H: 1}, st.Theme.Footer)
+
+	authorBadge := " " + config.AuthorEmail + " "
+	authorW := DisplayWidth(authorBadge)
+	authorX := w - authorW
+	if authorX < 0 {
+		authorX = 0
+	}
+
+	hint := " [1-5]탭 [↑↓]이동 [Tab]패널 [f]필터 [/]검색 [o]정렬 [n]소견 [c]복사 [s]저장 [e]내보내기 [r]스캔 [F3]설정 [?]도움말 [q]종료"
+	DrawString(screen, 0, footerY, TruncateDisplay(hint, authorX-1, "…"), st.Theme.Footer)
+	DrawString(screen, authorX, footerY, authorBadge, st.Theme.FooterAuthor)
+}
+
+func renderModal(screen tcell.Screen, w, h int, st RenderState) {
+	mw := minInt(w-8, 72)
+	mh := minInt(h-6, 18)
+	if mw < 36 {
+		mw = w - 2
+	}
+	if mh < 10 {
+		mh = h - 2
+	}
+	rect := PanelRect{X: (w - mw) / 2, Y: (h - mh) / 2, W: mw, H: mh}
+	FillRect(screen, rect, st.Theme.ModalBg)
+
+	switch st.Modal {
+	case ModalNote:
+		DrawBox(screen, rect, st.Theme.BorderFocus, "📝 감사자 소견 및 예외 승인 (Waiver)", st.Theme.BorderFocus)
+		x, y := rect.X+2, rect.Y+2
+		fw := rect.W - 4
+		fStyle := func(i int) tcell.Style {
+			if st.NoteField == i {
+				return st.Theme.InputFocused
+			}
+			return st.Theme.InputNormal
+		}
+		DrawString(screen, x, y, "감사자 소견 (Auditor Note):", st.Theme.ColHeader)
+		y++
+		FillRect(screen, PanelRect{X: x, Y: y, W: fw, H: 1}, fStyle(0))
+		txt0 := st.NoteText
+		if st.NoteField == 0 {
+			txt0 += "█"
+		}
+		DrawString(screen, x+1, y, TruncateDisplay(txt0, fw-2, "…"), fStyle(0))
+		y += 2
+
+		DrawString(screen, x, y, "예외 사유 (Waiver Reason):", st.Theme.ColHeader)
+		y++
+		FillRect(screen, PanelRect{X: x, Y: y, W: fw, H: 1}, fStyle(1))
+		txt1 := st.WaiverReason
+		if st.NoteField == 1 {
+			txt1 += "█"
+		}
+		DrawString(screen, x+1, y, TruncateDisplay(txt1, fw-2, "…"), fStyle(1))
+		y += 2
+
+		DrawString(screen, x, y, "예외 만료일 (YYYY-MM-DD):", st.Theme.ColHeader)
+		y++
+		FillRect(screen, PanelRect{X: x, Y: y, W: fw, H: 1}, fStyle(2))
+		txt2 := st.WaiverUntil
+		if st.NoteField == 2 {
+			txt2 += "█"
+		}
+		DrawString(screen, x+1, y, TruncateDisplay(txt2, fw-2, "…"), fStyle(2))
+		y += 2
+
+		chk := "[ ] 예외 승인(Waived) 미적용"
+		if st.WaiverEnabled {
+			chk = "[x] 예외 승인(Waived) 적용"
+		}
+		DrawString(screen, x, y, chk, fStyle(3))
+		DrawString(screen, x, rect.Y+rect.H-2, "[Tab/↑↓]이동  [Space]예외토글  [Enter]저장  [Esc]취소", st.Theme.Dim)
+
+	case ModalSettings:
+		DrawBox(screen, rect, st.Theme.BorderFocus, "⚙️ 프로그램 설정 (F3)", st.Theme.BorderFocus)
+		x, y := rect.X+3, rect.Y+2
+		rows := []struct{ k, v string }{
+			{"테마 (Theme)", st.ConfigCopy.Theme},
+			{"마우스 스크롤 줄 수", fmt.Sprintf("%d 줄", st.ConfigCopy.MouseScrollLines)},
+			{"기본 Export 포맷", strings.ToUpper(st.ConfigCopy.DefaultFormat)},
+			{"이력 자동 저장", fmt.Sprintf("%t", st.ConfigCopy.AutoSaveHistory)},
+			{"병렬 워커 수", fmt.Sprintf("%d", st.ConfigCopy.MaxWorkers)},
+		}
+		for i, r := range rows {
+			style := st.Theme.ModalBg
+			pfx := "  "
+			if i == st.SettingsField {
+				style = st.Theme.RowSelected
+				pfx = "▶ "
+			}
+			DrawString(screen, x, y+i*2, PadDisplay(fmt.Sprintf("%s%-20s : < %s >", pfx, r.k, r.v), rect.W-6), style)
+		}
+		DrawString(screen, x, rect.Y+rect.H-2, "[↑↓]항목  [←→/Space]변경  [Enter]저장  [Esc]닫기", st.Theme.Dim)
+
+	case ModalHelp:
+		DrawBox(screen, rect, st.Theme.BorderFocus, "❓ secaudit TUI 단축키 및 사용 안내", st.Theme.BorderFocus)
+		helpLines := []string{
+			"1~5       : 탭 전환 (Findings / Packages / New Audit / History / Export)",
+			"Tab       : 좌측 목록 ↔ 우측 상세 패널 포커스 전환",
+			"↑↓ / j k  : 목록 이동 또는 상세 패널 스크롤 (마우스 휠 지원)",
+			"f / o / / : 상태 필터 순환 / 정렬 순환 / 실시간 키워드 검색",
+			"n         : 선택 항목 감사자 소견 및 예외 승인(Waiver) 편집",
+			"c / y     : 권고 조치 명령어 클립보드 복사 (로컬 + OSC52)",
+			"s / e / r : 이력 저장 / Export 탭 이동 / 전체 시스템 재스캔",
+			"b / d     : [History] 기준(Old) 스냅샷 지정 / 시점 간 Diff 비교",
+			"F3        : 테마(4종) 및 프로그램 설정 변경 (config.json 자동 저장)",
+			"q / Esc   : 종료 확인 / 모달 닫기 (한글 2벌식 단축키 지원)",
+		}
+		for i, hl := range helpLines {
+			if rect.Y+2+i >= rect.Y+rect.H-2 {
+				break
+			}
+			DrawString(screen, rect.X+2, rect.Y+2+i, TruncateDisplay(hl, rect.W-4, "…"), st.Theme.ModalBg)
+		}
+		DrawString(screen, rect.X+2, rect.Y+rect.H-2, "[Esc/Enter] 닫기", st.Theme.Dim)
+
+	case ModalIssues:
+		DrawBox(screen, rect, st.Theme.StatusErr, "🐛 이슈 제보 및 개선 요청 (Issues)", st.Theme.StatusErr)
+		lines := []string{
+			"secaudit 버그 제보, OS 벤더 지원 요청 및 기능 제안은 아래 저장소로 등록해 주세요.",
+			"",
+			"GitHub Issues : https://github.com/parkjunhong/secaudit/issues",
+			"Documentation : https://github.com/parkjunhong/secaudit#readme",
+			"Maintainer    : parkjunhong77@gmail.com",
+		}
+		for i, l := range lines {
+			DrawString(screen, rect.X+2, rect.Y+2+i, TruncateDisplay(l, rect.W-4, "…"), st.Theme.ModalBg)
+		}
+		DrawString(screen, rect.X+2, rect.Y+rect.H-2, "[c] Issues URL 복사   [Esc/Enter] 닫기", st.Theme.Dim)
+
+	case ModalQuit:
+		qRect := PanelRect{X: (w - 46) / 2, Y: (h - 7) / 2, W: 46, H: 7}
+		FillRect(screen, qRect, st.Theme.ModalBg)
+		DrawBox(screen, qRect, st.Theme.StatusWarn, "종료 확인", st.Theme.StatusWarn)
+		DrawString(screen, qRect.X+3, qRect.Y+2, "secaudit TUI 워크벤치를 종료하시겠습니까?", st.Theme.ModalBg)
+		DrawString(screen, qRect.X+3, qRect.Y+4, "[y / Enter] 종료     [n / Esc] 취소", st.Theme.Accent)
+	}
+}
+
+func statusStyle(t Theme, st advisory.FindingStatus) tcell.Style {
+	switch st {
+	case advisory.StatusResolved:
+		return t.StatusOK
+	case advisory.StatusActionRequired:
+		return t.StatusErr
+	case advisory.StatusPendingVendor:
+		return t.StatusPending
+	case advisory.StatusWaived:
+		return t.StatusWaived
+	case advisory.StatusCheckRequired:
+		return t.StatusWarn
+	default:
+		return t.Dim
+	}
+}
+
+func severityStyle(t Theme, sev advisory.Severity) tcell.Style {
+	switch sev {
+	case advisory.SeverityCritical:
+		return t.SevCritical
+	case advisory.SeverityHigh:
+		return t.SevHigh
+	case advisory.SeverityMedium:
+		return t.SevMedium
+	case advisory.SeverityLow:
+		return t.SevLow
+	default:
+		return t.Dim
+	}
+}
+
+func dashEmpty(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "-"
+	}
+	return s
+}
+
+func truncateHash(h string) string {
+	if len(h) > 12 {
+		return h[:12]
+	}
+	return h
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
