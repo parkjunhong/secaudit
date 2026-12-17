@@ -1,0 +1,1269 @@
+// =======================================
+// @author : parkjunhong77@gmail.com
+// @title : secaudit Interactive TUI 컨트롤러 및 비동기 이벤트 루프
+// @license : Apache License 2.0
+// @since : 2026-12-17
+// @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher, Arch Linux, Alpine Linux
+// =======================================
+
+// Package app은 tcell/v2 화면 생명주기, 키보드·마우스 이벤트 라우팅, 비동기 보안 감사 실행,
+// 감사자 소견(Waiver) 영속화, 이력 Diff 및 다중 포맷 Export 워크플로우를 통합 제어합니다.
+package app
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/parkjunhong/secaudit/src/internal/advisory"
+	"github.com/parkjunhong/secaudit/src/internal/audit"
+	"github.com/parkjunhong/secaudit/src/internal/changelog"
+	"github.com/parkjunhong/secaudit/src/internal/clipboard"
+	"github.com/parkjunhong/secaudit/src/internal/config"
+	"github.com/parkjunhong/secaudit/src/internal/history"
+	"github.com/parkjunhong/secaudit/src/internal/input"
+	"github.com/parkjunhong/secaudit/src/internal/report"
+	"github.com/parkjunhong/secaudit/src/internal/sysenv"
+	"github.com/parkjunhong/secaudit/src/internal/ui"
+)
+
+// FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
+const FileVersion = "2026.12.17.1"
+
+const issuesURL = "https://github.com/parkjunhong/secaudit/issues"
+
+// Options는 TUI 애플리케이션 초기화 옵션입니다.
+type Options struct {
+	Screen           tcell.Screen // nil이면 기본 실제 터미널 스크린 생성
+	Engine           *audit.Engine
+	ConfigManager    *config.Manager
+	HistoryStore     *history.Store
+	InitialReport    *audit.AuditReport
+	InitialPath      string
+	VersionTitle     string
+	OnlineMode       bool
+	AutoScanOnLaunch bool
+}
+
+type asyncResultMsg struct {
+	kind    string // audit | packages | changelog
+	report  *audit.AuditReport
+	pkgs    []sysenv.PackageInfo
+	clPkg   string
+	clText  string
+	err     error
+	savedAs string
+}
+
+// App은 secaudit TUI 워크벤치의 런타임 상태와 이벤트 루프를 보유합니다.
+type App struct {
+	screen        tcell.Screen
+	ownsScreen    bool
+	engine        *audit.Engine
+	cfgMgr        *config.Manager
+	histStore     *history.Store
+	versionTitle  string
+	currentPath   string
+	osInfo        sysenv.OSInfo
+	state         ui.RenderState
+	hitMap        ui.HitMap
+	allPackages   []sysenv.PackageInfo
+	filteredPkgs  []sysenv.PackageInfo
+	asyncCh       chan asyncResultMsg
+	progressCh    chan audit.ProgressEvent
+	autoScanStart bool
+}
+
+// NewApp은 주어진 옵션으로 TUI App 인스턴스를 생성합니다.
+func NewApp(opts Options) (*App, error) {
+	screen := opts.Screen
+	owns := false
+	if screen == nil {
+		s, err := tcell.NewScreen()
+		if err != nil {
+			return nil, err
+		}
+		screen = s
+		owns = true
+	}
+	cfgMgr := opts.ConfigManager
+	if cfgMgr == nil {
+		cfgMgr = config.NewManager("")
+	}
+	cfg := cfgMgr.Get()
+	histStore := opts.HistoryStore
+	if histStore == nil {
+		histStore = history.NewStore(cfg.HistoryDir)
+	}
+	eng := opts.Engine
+	if eng == nil {
+		eng = audit.NewEngine(sysenv.ExecRunner{}, opts.VersionTitle)
+	}
+
+	exportFormats := []string{"json", "html", "md", "csv", "txt", "sarif"}
+	fmtIdx := 0
+	for i, f := range exportFormats {
+		if f == cfg.DefaultFormat {
+			fmtIdx = i
+			break
+		}
+	}
+
+	osInfo := sysenv.DetectOS(context.Background(), eng.Runner)
+	a := &App{
+		screen:        screen,
+		ownsScreen:    owns,
+		engine:        eng,
+		cfgMgr:        cfgMgr,
+		histStore:     histStore,
+		versionTitle:  opts.VersionTitle,
+		currentPath:   opts.InitialPath,
+		osInfo:        osInfo,
+		asyncCh:       make(chan asyncResultMsg, 8),
+		progressCh:    make(chan audit.ProgressEvent, 32),
+		autoScanStart: opts.AutoScanOnLaunch,
+		state: ui.RenderState{
+			Theme:           ui.ResolveTheme(cfg.Theme),
+			VersionTitle:    opts.VersionTitle,
+			OSInfo:          osInfo,
+			OnlineMode:      opts.OnlineMode,
+			ActiveTab:       ui.TabFindings,
+			SplitRatio:      cfg.SplitRatio,
+			Now:             time.Now(),
+			Report:          opts.InitialReport,
+			ExportFormats:   exportFormats,
+			ExportFormatIdx: fmtIdx,
+			ConfigCopy:      cfg,
+		},
+	}
+
+	a.reloadHistory()
+	a.rebuildFilteredFindings()
+	a.refreshDefaultExportPath()
+	return a, nil
+}
+
+// Run은 tcell 스크린을 초기화하고 컨텍스트 종료 또는 사용자 종료 시까지 메인 루프를 실행합니다.
+func (a *App) Run(ctx context.Context) error {
+	if err := a.screen.Init(); err != nil {
+		return err
+	}
+	if a.ownsScreen {
+		defer a.screen.Fini()
+	}
+	a.screen.EnableMouse()
+	a.screen.Clear()
+
+	eventCh := make(chan tcell.Event, 32)
+	stopPoll := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stopPoll:
+				return
+			default:
+			}
+			ev := a.screen.PollEvent()
+			if ev == nil {
+				return
+			}
+			select {
+			case eventCh <- ev:
+			case <-stopPoll:
+				return
+			}
+		}
+	}()
+	defer close(stopPoll)
+
+	// 초기 패키지 목록 백그라운드 로드
+	a.loadPackagesAsync(ctx)
+	if a.autoScanStart && a.state.Report == nil {
+		a.startAuditAsync(ctx, audit.Request{
+			ScanAll:    true,
+			Online:     a.state.OnlineMode,
+			MaxWorkers: a.cfgMgr.Get().MaxWorkers,
+		})
+	}
+
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+
+	a.draw()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			a.state.Now = time.Now()
+			if a.state.Busy {
+				a.state.SpinnerFrame++
+				a.draw()
+			}
+		case pev := <-a.progressCh:
+			if pev.Label != "" {
+				a.state.BusyMessage = pev.Label
+			}
+			a.draw()
+		case msg := <-a.asyncCh:
+			a.handleAsyncResult(msg)
+			a.draw()
+		case ev := <-eventCh:
+			quit := a.handleEvent(ctx, ev)
+			if quit {
+				return nil
+			}
+			a.draw()
+		}
+	}
+}
+
+func (a *App) draw() {
+	a.hitMap = ui.Render(a.screen, a.state)
+	a.screen.Show()
+}
+
+func (a *App) setToast(msg string, isErr bool) {
+	a.state.Toast = msg
+	a.state.ToastIsError = isErr
+}
+
+func (a *App) reloadHistory() {
+	entries, err := a.histStore.List()
+	if err == nil {
+		a.state.HistoryEntries = entries
+		if a.state.HistoryCursor >= len(entries) {
+			a.state.HistoryCursor = maxInt(0, len(entries)-1)
+		}
+	}
+}
+
+func (a *App) loadPackagesAsync(ctx context.Context) {
+	go func() {
+		pkgs := sysenv.ListInstalledPackages(ctx, a.engine.Runner, a.osInfo.PkgMgr)
+		a.asyncCh <- asyncResultMsg{kind: "packages", pkgs: pkgs}
+	}()
+}
+
+func (a *App) startAuditAsync(ctx context.Context, req audit.Request) {
+	if a.state.Busy {
+		a.setToast("이미 보안 감사가 진행 중입니다.", true)
+		return
+	}
+	a.state.Busy = true
+	a.state.BusyMessage = "보안 감사 준비 중..."
+	a.setToast("보안 감사를 시작했습니다 (Read-Only)...", false)
+
+	go func() {
+		rep, err := a.engine.Run(ctx, req, func(pev audit.ProgressEvent) {
+			select {
+			case a.progressCh <- pev:
+			default:
+			}
+		})
+		savedAs := ""
+		if err == nil && rep != nil && a.cfgMgr.Get().AutoSaveHistory {
+			if p, sErr := a.histStore.Save(rep); sErr == nil {
+				savedAs = p
+			}
+		}
+		a.asyncCh <- asyncResultMsg{kind: "audit", report: rep, err: err, savedAs: savedAs}
+	}()
+}
+
+func (a *App) handleAsyncResult(msg asyncResultMsg) {
+	switch msg.kind {
+	case "packages":
+		a.allPackages = msg.pkgs
+		a.rebuildFilteredPackages()
+	case "changelog":
+		a.state.Busy = false
+		a.state.PkgChangelogPkg = msg.clPkg
+		if msg.clText == "" {
+			a.state.PkgChangelog = "(체인지로그를 찾을 수 없습니다)"
+		} else {
+			a.state.PkgChangelog = msg.clText
+		}
+		a.state.PkgDetailScroll = 0
+	case "audit":
+		a.state.Busy = false
+		a.state.BusyMessage = ""
+		if msg.err != nil {
+			a.setToast("보안 감사 실패: "+msg.err.Error(), true)
+			return
+		}
+		a.state.Report = msg.report
+		a.currentPath = msg.savedAs
+		a.state.ActiveTab = ui.TabFindings
+		a.state.FindingCursor = 0
+		a.state.FindingScroll = 0
+		a.state.DetailScroll = 0
+		a.rebuildFilteredFindings()
+		a.reloadHistory()
+		a.refreshDefaultExportPath()
+		a.setToast(fmt.Sprintf("감사 완료: 총 %d건 (조치 필요 %d건, 완료 %d건)",
+			msg.report.Summary.Total, msg.report.Summary.ActionRequired, msg.report.Summary.Resolved), false)
+	}
+}
+
+func (a *App) handleEvent(ctx context.Context, ev tcell.Event) bool {
+	switch tev := ev.(type) {
+	case *tcell.EventResize:
+		a.screen.Sync()
+		return false
+	case *tcell.EventMouse:
+		a.handleMouse(ctx, tev)
+		return false
+	case *tcell.EventKey:
+		return a.handleKey(ctx, tev)
+	}
+	return false
+}
+
+func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
+	if a.state.Modal != ui.ModalNone {
+		return
+	}
+	mx, my := ev.Position()
+	btn := ev.Buttons()
+	scrollLines := a.cfgMgr.Get().MouseScrollLines
+
+	if btn&tcell.WheelUp != 0 {
+		a.handleWheel(mx, my, -scrollLines)
+		return
+	}
+	if btn&tcell.WheelDown != 0 {
+		a.handleWheel(mx, my, scrollLines)
+		return
+	}
+	if btn&tcell.Button1 == 0 {
+		return
+	}
+
+	if a.hitMap.IssuesBadge.Contains(mx, my) {
+		a.state.Modal = ui.ModalIssues
+		return
+	}
+	for _, tr := range a.hitMap.Tabs {
+		if tr.Rect.Contains(mx, my) {
+			a.switchTab(ui.TabID(tr.ID))
+			return
+		}
+	}
+	if a.state.ActiveTab == ui.TabFindings {
+		for _, fr := range a.hitMap.Filters {
+			if fr.Rect.Contains(mx, my) {
+				a.state.Filter = ui.FilterMode(fr.ID)
+				a.state.FindingCursor = 0
+				a.state.FindingScroll = 0
+				a.state.DetailScroll = 0
+				a.rebuildFilteredFindings()
+				return
+			}
+		}
+	}
+	for _, rr := range a.hitMap.ListRows {
+		if rr.Rect.Contains(mx, my) {
+			a.state.FocusRight = false
+			switch a.state.ActiveTab {
+			case ui.TabFindings:
+				a.state.FindingCursor = rr.ID
+				a.state.DetailScroll = 0
+			case ui.TabPackages:
+				a.state.PkgCursor = rr.ID
+				a.loadSelectedPkgChangelog(ctx)
+			case ui.TabHistory:
+				a.state.HistoryCursor = rr.ID
+			}
+			return
+		}
+	}
+	if a.hitMap.RightPane.Contains(mx, my) {
+		a.state.FocusRight = true
+	} else if a.hitMap.LeftPane.Contains(mx, my) {
+		a.state.FocusRight = false
+	}
+}
+
+func (a *App) handleWheel(mx, my, delta int) {
+	if a.hitMap.RightPane.Contains(mx, my) {
+		switch a.state.ActiveTab {
+		case ui.TabFindings:
+			a.state.DetailScroll = maxInt(0, a.state.DetailScroll+delta)
+		case ui.TabPackages:
+			a.state.PkgDetailScroll = maxInt(0, a.state.PkgDetailScroll+delta)
+		case ui.TabHistory:
+			a.state.DiffScroll = maxInt(0, a.state.DiffScroll+delta)
+		}
+		return
+	}
+	switch a.state.ActiveTab {
+	case ui.TabFindings:
+		a.moveFindingCursor(delta)
+	case ui.TabPackages:
+		a.movePkgCursor(delta)
+	case ui.TabHistory:
+		a.moveHistoryCursor(delta)
+	}
+}
+
+func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
+	if input.IsCtrlC(ev) {
+		return true
+	}
+
+	// 1) 모달 우선 처리
+	if a.state.Modal != ui.ModalNone {
+		return a.handleModalKey(ev)
+	}
+
+	// 2) 검색 입력 모드
+	if a.state.SearchActive {
+		a.handleSearchKey(ev)
+		return false
+	}
+
+	// 3) 폼 입력 탭([3] New Audit, [5] Export 텍스트 필드)
+	if a.state.ActiveTab == ui.TabNewAudit && a.handleNewAuditKey(ctx, ev) {
+		return false
+	}
+	if a.state.ActiveTab == ui.TabExport && a.handleExportKey(ev) {
+		return false
+	}
+
+	kr := input.TranslateKey(ev)
+	if kr.Hint != "" {
+		a.setToast(kr.Hint, true)
+		return false
+	}
+
+	switch kr.Action {
+	case input.ActionInterrupt:
+		return true
+	case input.ActionQuit:
+		a.state.Modal = ui.ModalQuit
+	case input.ActionCancel:
+		if a.state.SearchQuery != "" {
+			a.state.SearchQuery = ""
+			a.rebuildFilteredFindings()
+			a.rebuildFilteredPackages()
+		} else {
+			a.state.FocusRight = false
+		}
+	case input.ActionTab1:
+		a.switchTab(ui.TabFindings)
+	case input.ActionTab2:
+		a.switchTab(ui.TabPackages)
+	case input.ActionTab3:
+		a.switchTab(ui.TabNewAudit)
+	case input.ActionTab4:
+		a.switchTab(ui.TabHistory)
+	case input.ActionTab5:
+		a.switchTab(ui.TabExport)
+	case input.ActionSwitchPane:
+		a.state.FocusRight = !a.state.FocusRight
+	case input.ActionMoveUp:
+		a.handleMove(-1)
+	case input.ActionMoveDown:
+		a.handleMove(1)
+	case input.ActionPageUp:
+		a.handleMove(-10)
+	case input.ActionPageDown:
+		a.handleMove(10)
+	case input.ActionHome:
+		a.handleMove(-99999)
+	case input.ActionEnd:
+		a.handleMove(99999)
+	case input.ActionFilterCycle:
+		if a.state.ActiveTab == ui.TabFindings {
+			a.state.Filter = (a.state.Filter + 1) % 7
+			a.state.FindingCursor = 0
+			a.state.FindingScroll = 0
+			a.state.DetailScroll = 0
+			a.rebuildFilteredFindings()
+		}
+	case input.ActionSortCycle:
+		if a.state.ActiveTab == ui.TabFindings {
+			a.state.Sort = (a.state.Sort + 1) % 4
+			a.rebuildFilteredFindings()
+			a.setToast("정렬 변경: "+ui.SortLabel(a.state.Sort), false)
+		}
+	case input.ActionSearch:
+		if a.state.ActiveTab == ui.TabFindings || a.state.ActiveTab == ui.TabPackages {
+			a.state.SearchActive = true
+		}
+	case input.ActionEditNote:
+		if a.state.ActiveTab == ui.TabFindings {
+			a.openNoteModal()
+		}
+	case input.ActionCopy:
+		a.copyCurrentRemediation()
+	case input.ActionSave:
+		a.saveCurrentReportToHistory()
+	case input.ActionExport:
+		a.switchTab(ui.TabExport)
+	case input.ActionRescan:
+		a.startAuditAsync(ctx, audit.Request{
+			ScanAll:    true,
+			Online:     a.state.OnlineMode,
+			MaxWorkers: a.cfgMgr.Get().MaxWorkers,
+		})
+	case input.ActionToggleMode:
+		a.state.OnlineMode = !a.state.OnlineMode
+		if a.state.OnlineMode {
+			a.setToast("조회 모드 전환: 온라인 (API + 로컬)", false)
+		} else {
+			a.setToast("조회 모드 전환: 오프라인 (로컬 전용)", false)
+		}
+	case input.ActionSettings:
+		a.state.ConfigCopy = a.cfgMgr.Get()
+		a.state.SettingsField = 0
+		a.state.Modal = ui.ModalSettings
+	case input.ActionHelp:
+		a.state.Modal = ui.ModalHelp
+	case input.ActionConfirm:
+		a.handleTabEnter(ctx)
+	case input.ActionDiffBaseline:
+		if a.state.ActiveTab == ui.TabHistory && a.state.HistoryCursor < len(a.state.HistoryEntries) {
+			a.state.BaselineID = a.state.HistoryEntries[a.state.HistoryCursor].ReportID
+			a.setToast("Diff 기준(Old) 지정됨: "+a.state.BaselineID, false)
+		}
+	case input.ActionDiffCompare:
+		if a.state.ActiveTab == ui.TabHistory {
+			a.compareSelectedHistory()
+		}
+	case input.ActionDelete:
+		if a.state.ActiveTab == ui.TabHistory && a.state.HistoryCursor < len(a.state.HistoryEntries) {
+			id := a.state.HistoryEntries[a.state.HistoryCursor].ReportID
+			if err := a.histStore.Delete(id); err != nil {
+				a.setToast("삭제 실패: "+err.Error(), true)
+			} else {
+				a.reloadHistory()
+				a.setToast("이력 삭제 완료: "+id, false)
+			}
+		}
+	}
+	return false
+}
+
+func (a *App) handleModalKey(ev *tcell.EventKey) bool {
+	switch a.state.Modal {
+	case ui.ModalQuit:
+		if ev.Key() == tcell.KeyEnter {
+			return true
+		}
+		if ev.Key() == tcell.KeyEscape {
+			a.state.Modal = ui.ModalNone
+			return false
+		}
+		if ev.Key() == tcell.KeyRune {
+			r, _ := input.NormalizeShortcutRune(ev.Rune())
+			if r == 'y' || r == 'Y' || r == 'q' || r == 'Q' {
+				return true
+			}
+			a.state.Modal = ui.ModalNone
+		}
+		return false
+
+	case ui.ModalHelp:
+		if ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyEnter {
+			a.state.Modal = ui.ModalNone
+		}
+		return false
+
+	case ui.ModalIssues:
+		if ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyEnter {
+			a.state.Modal = ui.ModalNone
+			return false
+		}
+		if ev.Key() == tcell.KeyRune {
+			r, _ := input.NormalizeShortcutRune(ev.Rune())
+			if r == 'c' || r == 'C' || r == 'y' || r == 'Y' {
+				if method, err := clipboard.Copy(issuesURL); err == nil {
+					a.setToast(fmt.Sprintf("Issues URL 복사 완료 (%s)", method), false)
+				}
+				a.state.Modal = ui.ModalNone
+			}
+		}
+		return false
+
+	case ui.ModalSettings:
+		switch ev.Key() {
+		case tcell.KeyEscape:
+			a.state.Modal = ui.ModalNone
+		case tcell.KeyUp:
+			a.state.SettingsField = (a.state.SettingsField + 4) % 5
+		case tcell.KeyDown, tcell.KeyTab:
+			a.state.SettingsField = (a.state.SettingsField + 1) % 5
+		case tcell.KeyLeft:
+			a.adjustSetting(-1)
+		case tcell.KeyRight:
+			a.adjustSetting(1)
+		case tcell.KeyEnter:
+			cfg := a.state.ConfigCopy
+			a.cfgMgr.Update(func(c *config.Config) { *c = cfg })
+			a.state.Theme = ui.ResolveTheme(cfg.Theme)
+			if err := a.cfgMgr.Save(); err != nil {
+				a.setToast("설정 저장 실패: "+err.Error(), true)
+			} else {
+				a.setToast("설정이 저장되었습니다: "+a.cfgMgr.ConfigPath(), false)
+			}
+			a.state.Modal = ui.ModalNone
+		case tcell.KeyRune:
+			if ev.Rune() == ' ' {
+				a.adjustSetting(1)
+			}
+		}
+		return false
+
+	case ui.ModalNote:
+		switch ev.Key() {
+		case tcell.KeyEscape:
+			a.state.Modal = ui.ModalNone
+		case tcell.KeyUp:
+			a.state.NoteField = (a.state.NoteField + 3) % 4
+		case tcell.KeyDown, tcell.KeyTab:
+			a.state.NoteField = (a.state.NoteField + 1) % 4
+		case tcell.KeyEnter:
+			a.saveNoteModal()
+		case tcell.KeyBackspace, tcell.KeyBackspace2:
+			switch a.state.NoteField {
+			case 0:
+				a.state.NoteText = trimLastRune(a.state.NoteText)
+			case 1:
+				a.state.WaiverReason = trimLastRune(a.state.WaiverReason)
+			case 2:
+				a.state.WaiverUntil = trimLastRune(a.state.WaiverUntil)
+			}
+		case tcell.KeyRune:
+			r := ev.Rune()
+			if a.state.NoteField == 3 && r == ' ' {
+				a.state.WaiverEnabled = !a.state.WaiverEnabled
+				return false
+			}
+			switch a.state.NoteField {
+			case 0:
+				a.state.NoteText += string(r)
+			case 1:
+				a.state.WaiverReason += string(r)
+			case 2:
+				a.state.WaiverUntil += string(r)
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func (a *App) adjustSetting(dir int) {
+	switch a.state.SettingsField {
+	case 0: // Theme
+		themes := config.AllThemes()
+		cur := 0
+		for i, t := range themes {
+			if t == a.state.ConfigCopy.Theme {
+				cur = i
+				break
+			}
+		}
+		cur = (cur + dir + len(themes)) % len(themes)
+		a.state.ConfigCopy.Theme = themes[cur]
+		a.state.Theme = ui.ResolveTheme(themes[cur])
+	case 1: // Scroll lines
+		a.state.ConfigCopy.MouseScrollLines += dir
+		a.state.ConfigCopy.Normalize()
+	case 2: // Default format
+		fmts := a.state.ExportFormats
+		cur := 0
+		for i, f := range fmts {
+			if f == a.state.ConfigCopy.DefaultFormat {
+				cur = i
+				break
+			}
+		}
+		cur = (cur + dir + len(fmts)) % len(fmts)
+		a.state.ConfigCopy.DefaultFormat = fmts[cur]
+	case 3: // AutoSave
+		a.state.ConfigCopy.AutoSaveHistory = !a.state.ConfigCopy.AutoSaveHistory
+	case 4: // MaxWorkers
+		a.state.ConfigCopy.MaxWorkers += dir
+		a.state.ConfigCopy.Normalize()
+	}
+}
+
+func (a *App) handleSearchKey(ev *tcell.EventKey) {
+	switch ev.Key() {
+	case tcell.KeyEscape, tcell.KeyEnter:
+		a.state.SearchActive = false
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		a.state.SearchQuery = trimLastRune(a.state.SearchQuery)
+		a.rebuildFilteredFindings()
+		a.rebuildFilteredPackages()
+	case tcell.KeyRune:
+		a.state.SearchQuery += string(ev.Rune())
+		a.rebuildFilteredFindings()
+		a.rebuildFilteredPackages()
+	}
+}
+
+func (a *App) handleNewAuditKey(ctx context.Context, ev *tcell.EventKey) bool {
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.switchTab(ui.TabFindings)
+		return true
+	case tcell.KeyTab, tcell.KeyDown:
+		a.state.FormFocus = (a.state.FormFocus + 1) % 5
+		return true
+	case tcell.KeyBacktab, tcell.KeyUp:
+		a.state.FormFocus = (a.state.FormFocus + 4) % 5
+		return true
+	case tcell.KeyLeft:
+		if a.state.FormFocus == 4 {
+			a.state.FormFocus = 3
+			return true
+		}
+	case tcell.KeyRight:
+		if a.state.FormFocus == 3 {
+			a.state.FormFocus = 4
+			return true
+		}
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		if a.state.FormFocus == 0 {
+			a.state.FormOSSInput = trimLastRune(a.state.FormOSSInput)
+			a.state.FormExtractedID = advisory.ExtractIdentifiers(a.state.FormOSSInput)
+			return true
+		}
+		if a.state.FormFocus == 1 {
+			a.state.FormPkgInput = trimLastRune(a.state.FormPkgInput)
+			return true
+		}
+	case tcell.KeyEnter:
+		switch a.state.FormFocus {
+		case 2:
+			a.state.OnlineMode = !a.state.OnlineMode
+			return true
+		case 3:
+			ids := advisory.ExtractIdentifiers(a.state.FormOSSInput)
+			pkgs := splitSimpleTokens(a.state.FormPkgInput)
+			if len(ids) == 0 && len(pkgs) == 0 {
+				a.setToast("권고번호/CVE 또는 패키지명을 1개 이상 입력해 주세요.", true)
+				return true
+			}
+			a.startAuditAsync(ctx, audit.Request{
+				TargetPackages: pkgs,
+				OSSNumbers:     ids,
+				Online:         a.state.OnlineMode,
+				MaxWorkers:     a.cfgMgr.Get().MaxWorkers,
+			})
+			return true
+		case 4:
+			a.startAuditAsync(ctx, audit.Request{
+				ScanAll:    true,
+				Online:     a.state.OnlineMode,
+				MaxWorkers: a.cfgMgr.Get().MaxWorkers,
+			})
+			return true
+		default:
+			a.state.FormFocus = (a.state.FormFocus + 1) % 5
+			return true
+		}
+	case tcell.KeyRune:
+		r := ev.Rune()
+		if a.state.FormFocus == 0 {
+			a.state.FormOSSInput += string(r)
+			a.state.FormExtractedID = advisory.ExtractIdentifiers(a.state.FormOSSInput)
+			return true
+		}
+		if a.state.FormFocus == 1 {
+			a.state.FormPkgInput += string(r)
+			return true
+		}
+		if a.state.FormFocus == 2 && r == ' ' {
+			a.state.OnlineMode = !a.state.OnlineMode
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) handleExportKey(ev *tcell.EventKey) bool {
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.switchTab(ui.TabFindings)
+		return true
+	case tcell.KeyTab, tcell.KeyDown:
+		a.state.ExportField = (a.state.ExportField + 1) % 3
+		return true
+	case tcell.KeyBacktab, tcell.KeyUp:
+		a.state.ExportField = (a.state.ExportField + 2) % 3
+		return true
+	case tcell.KeyLeft:
+		if a.state.ExportField == 0 {
+			a.state.ExportFormatIdx = (a.state.ExportFormatIdx + len(a.state.ExportFormats) - 1) % len(a.state.ExportFormats)
+			a.refreshDefaultExportPath()
+			return true
+		}
+	case tcell.KeyRight:
+		if a.state.ExportField == 0 {
+			a.state.ExportFormatIdx = (a.state.ExportFormatIdx + 1) % len(a.state.ExportFormats)
+			a.refreshDefaultExportPath()
+			return true
+		}
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		if a.state.ExportField == 1 {
+			a.state.ExportPath = trimLastRune(a.state.ExportPath)
+			return true
+		}
+	case tcell.KeyEnter:
+		if a.state.ExportField == 2 || a.state.ExportField == 1 {
+			a.executeExport()
+			return true
+		}
+		a.state.ExportField = (a.state.ExportField + 1) % 3
+		return true
+	case tcell.KeyRune:
+		if a.state.ExportField == 1 {
+			a.state.ExportPath += string(ev.Rune())
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) handleMove(delta int) {
+	if a.state.FocusRight {
+		switch a.state.ActiveTab {
+		case ui.TabFindings:
+			a.state.DetailScroll = maxInt(0, a.state.DetailScroll+delta)
+		case ui.TabPackages:
+			a.state.PkgDetailScroll = maxInt(0, a.state.PkgDetailScroll+delta)
+		case ui.TabHistory:
+			a.state.DiffScroll = maxInt(0, a.state.DiffScroll+delta)
+		}
+		return
+	}
+	switch a.state.ActiveTab {
+	case ui.TabFindings:
+		a.moveFindingCursor(delta)
+	case ui.TabPackages:
+		a.movePkgCursor(delta)
+	case ui.TabHistory:
+		a.moveHistoryCursor(delta)
+	}
+}
+
+func (a *App) moveFindingCursor(delta int) {
+	n := len(a.state.FilteredIndices)
+	if n == 0 {
+		return
+	}
+	a.state.FindingCursor = clampInt(a.state.FindingCursor+delta, 0, n-1)
+	a.state.DetailScroll = 0
+	vis := maxInt(1, a.hitMap.LeftPane.H-3)
+	if a.state.FindingCursor < a.state.FindingScroll {
+		a.state.FindingScroll = a.state.FindingCursor
+	} else if a.state.FindingCursor >= a.state.FindingScroll+vis {
+		a.state.FindingScroll = a.state.FindingCursor - vis + 1
+	}
+}
+
+func (a *App) movePkgCursor(delta int) {
+	n := len(a.state.Packages)
+	if n == 0 {
+		return
+	}
+	a.state.PkgCursor = clampInt(a.state.PkgCursor+delta, 0, n-1)
+	vis := maxInt(1, a.hitMap.LeftPane.H-3)
+	if a.state.PkgCursor < a.state.PkgScroll {
+		a.state.PkgScroll = a.state.PkgCursor
+	} else if a.state.PkgCursor >= a.state.PkgScroll+vis {
+		a.state.PkgScroll = a.state.PkgCursor - vis + 1
+	}
+}
+
+func (a *App) moveHistoryCursor(delta int) {
+	n := len(a.state.HistoryEntries)
+	if n == 0 {
+		return
+	}
+	a.state.HistoryCursor = clampInt(a.state.HistoryCursor+delta, 0, n-1)
+	vis := maxInt(1, a.hitMap.LeftPane.H-3)
+	if a.state.HistoryCursor < a.state.HistoryScroll {
+		a.state.HistoryScroll = a.state.HistoryCursor
+	} else if a.state.HistoryCursor >= a.state.HistoryScroll+vis {
+		a.state.HistoryScroll = a.state.HistoryCursor - vis + 1
+	}
+}
+
+func (a *App) handleTabEnter(ctx context.Context) {
+	switch a.state.ActiveTab {
+	case ui.TabPackages:
+		a.loadSelectedPkgChangelog(ctx)
+	case ui.TabHistory:
+		if a.state.HistoryCursor < len(a.state.HistoryEntries) {
+			ent := a.state.HistoryEntries[a.state.HistoryCursor]
+			rep, p, err := a.histStore.Load(ent.ReportID)
+			if err != nil {
+				a.setToast("보고서 로드 실패: "+err.Error(), true)
+				return
+			}
+			a.state.Report = rep
+			a.currentPath = p
+			a.state.ActiveTab = ui.TabFindings
+			a.state.FindingCursor = 0
+			a.state.FindingScroll = 0
+			a.state.DetailScroll = 0
+			a.rebuildFilteredFindings()
+			a.refreshDefaultExportPath()
+			ok, _ := rep.VerifyIntegrity()
+			if ok {
+				a.setToast("스냅샷 로드 완료 (SHA-256 무결성 검증 OK): "+ent.ReportID, false)
+			} else {
+				a.setToast("스냅샷 로드 완료 (경고: SHA-256 무결성 불일치)", true)
+			}
+		}
+	}
+}
+
+func (a *App) loadSelectedPkgChangelog(ctx context.Context) {
+	if a.state.PkgCursor < 0 || a.state.PkgCursor >= len(a.state.Packages) {
+		return
+	}
+	pkg := a.state.Packages[a.state.PkgCursor].Name
+	a.state.Busy = true
+	a.state.BusyMessage = fmt.Sprintf("'%s' 체인지로그 조회 중...", pkg)
+	go func() {
+		txt, _ := changelog.Fetch(ctx, a.engine.Runner, pkg, a.osInfo.PkgMgr, a.state.OnlineMode)
+		a.asyncCh <- asyncResultMsg{kind: "changelog", clPkg: pkg, clText: txt}
+	}()
+}
+
+func (a *App) openNoteModal() {
+	if a.state.Report == nil || a.state.FindingCursor < 0 || a.state.FindingCursor >= len(a.state.FilteredIndices) {
+		a.setToast("편집할 취약점 항목을 먼저 선택하세요.", true)
+		return
+	}
+	f := a.state.Report.Findings[a.state.FilteredIndices[a.state.FindingCursor]]
+	a.state.NoteField = 0
+	if f.Waiver != nil {
+		a.state.NoteText = f.Waiver.AuditorNote
+		a.state.WaiverReason = f.Waiver.Reason
+		a.state.WaiverUntil = f.Waiver.Until
+		a.state.WaiverEnabled = f.Waiver.Waived
+	} else {
+		a.state.NoteText = ""
+		a.state.WaiverReason = ""
+		a.state.WaiverUntil = ""
+		a.state.WaiverEnabled = false
+	}
+	a.state.Modal = ui.ModalNote
+}
+
+func (a *App) saveNoteModal() {
+	if a.state.Report == nil || a.state.FindingCursor < 0 || a.state.FindingCursor >= len(a.state.FilteredIndices) {
+		a.state.Modal = ui.ModalNone
+		return
+	}
+	idx := a.state.FilteredIndices[a.state.FindingCursor]
+	f := &a.state.Report.Findings[idx]
+	f.Waiver = &audit.Waiver{
+		AuditorNote: strings.TrimSpace(a.state.NoteText),
+		Reason:      strings.TrimSpace(a.state.WaiverReason),
+		Until:       strings.TrimSpace(a.state.WaiverUntil),
+		UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
+		Waived:      a.state.WaiverEnabled,
+	}
+	if a.state.WaiverEnabled {
+		if f.OriginalStatus == "" {
+			f.OriginalStatus = f.Status
+		}
+		f.Status = advisory.StatusWaived
+		f.StatusText = "예외 승인 (Waived - 감사자 검토 완료)"
+	} else if f.Status == advisory.StatusWaived && f.OriginalStatus != "" {
+		f.Status = f.OriginalStatus
+		f.StatusText = string(f.OriginalStatus)
+	}
+
+	if err := a.state.Report.SealIntegrity(); err != nil {
+		a.setToast("무결성 재계산 실패: "+err.Error(), true)
+	}
+	if a.currentPath != "" {
+		if err := a.histStore.Update(a.currentPath, a.state.Report); err != nil {
+			a.setToast("소견 파일 저장 실패: "+err.Error(), true)
+		} else {
+			a.reloadHistory()
+			a.setToast("감사자 소견 저장 및 SHA-256 재봉인 완료", false)
+		}
+	} else {
+		a.setToast("감사자 소견 반영 완료 ([s] 키로 이력에 영구 저장 가능)", false)
+	}
+	a.rebuildFilteredFindings()
+	a.state.Modal = ui.ModalNone
+}
+
+func (a *App) copyCurrentRemediation() {
+	if a.state.ActiveTab != ui.TabFindings || a.state.Report == nil || a.state.FindingCursor >= len(a.state.FilteredIndices) {
+		return
+	}
+	f := a.state.Report.Findings[a.state.FilteredIndices[a.state.FindingCursor]]
+	text := f.Remediation
+	if text == "" {
+		text = fmt.Sprintf("[%s] %s (%s)", f.Advisory, f.TitleFull, f.StatusText)
+	}
+	method, err := clipboard.Copy(text)
+	if err != nil {
+		a.setToast("복사 실패: "+err.Error(), true)
+		return
+	}
+	a.setToast(fmt.Sprintf("클립보드 복사 완료 (%s): %s", method, ui.TruncateDisplay(text, 48, "…")), false)
+}
+
+func (a *App) saveCurrentReportToHistory() {
+	if a.state.Report == nil {
+		a.setToast("저장할 감사 보고서가 없습니다.", true)
+		return
+	}
+	var err error
+	if a.currentPath != "" {
+		err = a.histStore.Update(a.currentPath, a.state.Report)
+	} else {
+		a.currentPath, err = a.histStore.Save(a.state.Report)
+	}
+	if err != nil {
+		a.setToast("이력 저장 실패: "+err.Error(), true)
+		return
+	}
+	a.reloadHistory()
+	a.setToast("이력 저장 완료: "+filepath.Base(a.currentPath), false)
+}
+
+func (a *App) compareSelectedHistory() {
+	if a.state.BaselineID == "" {
+		a.setToast("먼저 기준 스냅샷에서 [b] 키를 눌러 기준(Old)을 지정하세요.", true)
+		return
+	}
+	if a.state.HistoryCursor < 0 || a.state.HistoryCursor >= len(a.state.HistoryEntries) {
+		return
+	}
+	targetID := a.state.HistoryEntries[a.state.HistoryCursor].ReportID
+	oldRep, _, err := a.histStore.Load(a.state.BaselineID)
+	if err != nil {
+		a.setToast("기준 보고서 로드 실패: "+err.Error(), true)
+		return
+	}
+	newRep, _, err := a.histStore.Load(targetID)
+	if err != nil {
+		a.setToast("비교 보고서 로드 실패: "+err.Error(), true)
+		return
+	}
+	diff := audit.CompareReports(oldRep, newRep)
+	a.state.DiffResult = &diff
+	a.state.DiffScroll = 0
+	a.setToast(fmt.Sprintf("Diff 완료: +신규 %d / -해결 %d / =지속 %d", diff.AddedCount, diff.ResolvedCnt, diff.PersistedCnt), false)
+}
+
+func (a *App) executeExport() {
+	if a.state.Report == nil {
+		a.setToast("내보낼 보고서가 없습니다.", true)
+		return
+	}
+	fmtName := a.state.ExportFormats[a.state.ExportFormatIdx]
+	outPath := strings.TrimSpace(a.state.ExportPath)
+	if outPath == "" {
+		a.refreshDefaultExportPath()
+		outPath = a.state.ExportPath
+	}
+	if err := report.ExportToFile(outPath, a.state.Report, fmtName, report.ExportOptions{}); err != nil {
+		a.setToast("내보내기 실패: "+err.Error(), true)
+		return
+	}
+	msg := fmt.Sprintf("감사 증적 저장 완료 (%s): %s", strings.ToUpper(fmtName), outPath)
+	a.state.LastExportMsg = msg
+	a.setToast(msg, false)
+}
+
+func (a *App) refreshDefaultExportPath() {
+	fmtName := a.state.ExportFormats[a.state.ExportFormatIdx]
+	dir := a.cfgMgr.Get().DefaultOutputDir
+	if dir == "" {
+		dir = "."
+	}
+	host := a.osInfo.Hostname
+	ts := time.Now().Format("20060102-150405")
+	if a.state.Report != nil {
+		if a.state.Report.Metadata.Hostname != "" {
+			host = a.state.Report.Metadata.Hostname
+		}
+		if !a.state.Report.Metadata.ScannedAt.IsZero() {
+			ts = a.state.Report.Metadata.ScannedAt.Local().Format("20060102-150405")
+		}
+	}
+	if host == "" {
+		host = "localhost"
+	}
+	a.state.ExportPath = filepath.Join(dir, fmt.Sprintf("secaudit-%s-%s.%s", host, ts, fmtName))
+}
+
+func (a *App) switchTab(tab ui.TabID) {
+	a.state.ActiveTab = tab
+	a.state.FocusRight = false
+	if tab == ui.TabHistory {
+		a.reloadHistory()
+	} else if tab == ui.TabExport {
+		a.refreshDefaultExportPath()
+	}
+}
+
+func (a *App) rebuildFilteredFindings() {
+	a.state.FilteredIndices = nil
+	if a.state.Report == nil {
+		return
+	}
+	q := strings.ToLower(strings.TrimSpace(a.state.SearchQuery))
+	for i, f := range a.state.Report.Findings {
+		if !matchesFilter(f.Status, a.state.Filter) {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(f.Advisory + " " + f.Package + " " + f.TitleFull + " " + strings.Join(f.CVEs, " "))
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		a.state.FilteredIndices = append(a.state.FilteredIndices, i)
+	}
+
+	sort.Slice(a.state.FilteredIndices, func(i, j int) bool {
+		fi := a.state.Report.Findings[a.state.FilteredIndices[i]]
+		fj := a.state.Report.Findings[a.state.FilteredIndices[j]]
+		switch a.state.Sort {
+		case ui.SortSeverity:
+			if advisory.SeverityRank(fi.Severity) != advisory.SeverityRank(fj.Severity) {
+				return advisory.SeverityRank(fi.Severity) > advisory.SeverityRank(fj.Severity)
+			}
+			return fi.Advisory < fj.Advisory
+		case ui.SortPackage:
+			if fi.Package != fj.Package {
+				return fi.Package < fj.Package
+			}
+			return fi.Advisory < fj.Advisory
+		case ui.SortAdvisory:
+			return fi.Advisory < fj.Advisory
+		default:
+			if statusOrder(fi.Status) != statusOrder(fj.Status) {
+				return statusOrder(fi.Status) < statusOrder(fj.Status)
+			}
+			if advisory.SeverityRank(fi.Severity) != advisory.SeverityRank(fj.Severity) {
+				return advisory.SeverityRank(fi.Severity) > advisory.SeverityRank(fj.Severity)
+			}
+			return fi.Advisory < fj.Advisory
+		}
+	})
+
+	if a.state.FindingCursor >= len(a.state.FilteredIndices) {
+		a.state.FindingCursor = maxInt(0, len(a.state.FilteredIndices)-1)
+	}
+}
+
+func (a *App) rebuildFilteredPackages() {
+	q := strings.ToLower(strings.TrimSpace(a.state.SearchQuery))
+	if q == "" {
+		a.filteredPkgs = a.allPackages
+	} else {
+		a.filteredPkgs = nil
+		for _, p := range a.allPackages {
+			if strings.Contains(strings.ToLower(p.Name+" "+p.Version), q) {
+				a.filteredPkgs = append(a.filteredPkgs, p)
+			}
+		}
+	}
+	a.state.Packages = a.filteredPkgs
+	if a.state.PkgCursor >= len(a.state.Packages) {
+		a.state.PkgCursor = maxInt(0, len(a.state.Packages)-1)
+	}
+}
+
+func matchesFilter(st advisory.FindingStatus, fm ui.FilterMode) bool {
+	switch fm {
+	case ui.FilterAction:
+		return st == advisory.StatusActionRequired
+	case ui.FilterPending:
+		return st == advisory.StatusPendingVendor
+	case ui.FilterResolved:
+		return st == advisory.StatusResolved
+	case ui.FilterWaived:
+		return st == advisory.StatusWaived
+	case ui.FilterNotAffected:
+		return st == advisory.StatusNotAffected
+	case ui.FilterCheck:
+		return st == advisory.StatusCheckRequired
+	default:
+		return true
+	}
+}
+
+func statusOrder(st advisory.FindingStatus) int {
+	switch st {
+	case advisory.StatusActionRequired:
+		return 0
+	case advisory.StatusPendingVendor:
+		return 1
+	case advisory.StatusCheckRequired:
+		return 2
+	case advisory.StatusWaived:
+		return 3
+	case advisory.StatusResolved:
+		return 4
+	default:
+		return 5
+	}
+}
+
+func trimLastRune(s string) string {
+	r := []rune(s)
+	if len(r) == 0 {
+		return ""
+	}
+	return string(r[:len(r)-1])
+}
+
+func splitSimpleTokens(raw string) []string {
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '|'
+	})
+	seen := make(map[string]struct{}, len(fields))
+	var out []string
+	for _, f := range fields {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if _, dup := seen[f]; !dup {
+			seen[f] = struct{}{}
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}

@@ -1,0 +1,55 @@
+.TH SECAUDIT.CONF 5 "2026-12-17" "secaudit dev" "File Formats"
+.SH NAME
+secaudit.conf \- secaudit 전역 설정 파일(config.json) 형식
+.SH DESCRIPTION
+.B secaudit
+는 \fI$XDG_CONFIG_HOME/secaudit/config.json\fR (기본값: \fI~/.config/secaudit/config.json\fR)에
+JSON 형식으로 사용자 설정을 저장합니다. 파일 권한은 \fB0600\fR으로 원자적 저장됩니다.
+.SH FIELDS
+.TP
+.B theme
+TUI 컬러 테마 프리셋.
+허용값: \fBtokyo-night\fR (기본값), \fBcatppuccin-mocha\fR, \fBhigh-contrast\fR, \fBclassic\fR.
+.TP
+.B mouse_scroll_lines
+마우스 휠 1틱당 스크롤 줄 수 (범위: 1 ~ 20, 기본값: 3).
+.TP
+.B split_ratio
+[1] Findings 탭의 좌측 목록 패널 폭 비율 (범위: 0.25 ~ 0.75, 기본값: 0.45).
+.TP
+.B default_format
+기본 보고서 내보내기 포맷 (\fBtxt\fR, \fBjson\fR, \fBhtml\fR, \fBmd\fR, \fBcsv\fR, \fBsarif\fR; 기본값: \fBjson\fR).
+.TP
+.B default_output_dir
+[5] Export 탭의 기본 출력 디렉토리 (기본값: \fB.\fR).
+.TP
+.B history_dir
+감사 스냅샷 이력 저장 디렉토리 (기본값: \fI~/.local/share/secaudit/history\fR).
+.TP
+.B history_retention_days
+로컬 이력 보존 일수 (0이면 자동 정리 비활성화, 기본값: 90).
+.TP
+.B auto_save_history
+TUI에서 감사 완료 시 자동으로 이력에 저장할지 여부 (기본값: \fBtrue\fR).
+.TP
+.B max_workers
+원격 보안 권고 병렬 조회 워커 수 (범위: 1 ~ 16, 기본값: 4).
+.SH EXAMPLE
+.EX
+{
+  "schema_version": 1,
+  "theme": "tokyo-night",
+  "mouse_scroll_lines": 3,
+  "split_ratio": 0.45,
+  "default_format": "json",
+  "default_output_dir": ".",
+  "history_dir": "/home/user/.local/share/secaudit/history",
+  "history_retention_days": 90,
+  "auto_save_history": true,
+  "max_workers": 4
+}
+.EE
+.SH SEE ALSO
+.BR secaudit (1)
+.SH AUTHOR
+Park Jun-Hong <parkjunhong77@gmail.com>
