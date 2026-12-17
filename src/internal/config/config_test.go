@@ -9,7 +9,9 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -41,5 +43,38 @@ func TestManager_SaveLoadAndClamp(t *testing.T) {
 	}
 	if got.MaxWorkers != 8 || got.DefaultFormat != "html" {
 		t.Errorf("unexpected reloaded config: %+v", got)
+	}
+}
+
+func TestResolveDefaultExportDirAndMigration(t *testing.T) {
+	defaultDir := ResolveDefaultExportDir()
+	wantSuffix := filepath.Join("secaudit", "export")
+	if !strings.HasSuffix(defaultDir, wantSuffix) {
+		t.Fatalf("ResolveDefaultExportDir() = %q, want suffix %q", defaultDir, wantSuffix)
+	}
+
+	// 기존 config.json에 default_output_dir가 "."로 남아 있는 경우 새 기본 경로로 자동 마이그레이션되어야 함
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	legacyJSON := `{"schema_version":1,"default_output_dir":"."}`
+	if err := os.WriteFile(cfgPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	mgr := NewManager(cfgPath)
+	if got := mgr.Get().DefaultOutputDir; got != defaultDir {
+		t.Errorf("migrated DefaultOutputDir = %q, want %q", got, defaultDir)
+	}
+
+	// 사용자가 명시적으로 별도 절대경로를 지정한 경우에는 보존되어야 함
+	customDir := filepath.Join(dir, "custom-exports")
+	mgr.Update(func(c *Config) {
+		c.DefaultOutputDir = customDir
+	})
+	if err := mgr.Save(); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	reloaded := NewManager(cfgPath)
+	if got := reloaded.Get().DefaultOutputDir; got != customDir {
+		t.Errorf("custom DefaultOutputDir = %q, want %q", got, customDir)
 	}
 }
