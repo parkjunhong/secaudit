@@ -11,6 +11,7 @@ package app
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/parkjunhong/secaudit/src/internal/history"
 	"github.com/parkjunhong/secaudit/src/internal/sysenv"
 	"github.com/parkjunhong/secaudit/src/internal/ui"
+	"github.com/rivo/uniseg"
 )
 
 type noopRunner struct{}
@@ -121,5 +123,99 @@ func TestApp_SimulationRenderAndShortcuts(t *testing.T) {
 	}
 	if quit := application.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'y', tcell.ModNone)); !quit {
 		t.Fatal("expected quit=true on confirm")
+	}
+}
+
+func screenText(sim tcell.SimulationScreen) string {
+	cells, w, h := sim.GetContents()
+	var b strings.Builder
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := cells[y*w+x]
+			if len(c.Runes) > 0 && c.Runes[0] != 0 {
+				s := string(c.Runes)
+				b.WriteString(s)
+				if cw := uniseg.StringWidth(s); cw > 1 {
+					x += cw - 1
+				}
+			}
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func TestApp_ScanProgressViewAndCleanZeroFindings(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 36)
+
+	dir := t.TempDir()
+	application, err := NewApp(Options{
+		Screen:        sim,
+		Engine:        audit.NewEngine(noopRunner{}, "v1.0.0-test"),
+		ConfigManager: config.NewManager(filepath.Join(dir, "config.json")),
+		HistoryStore:  history.NewStore(filepath.Join(dir, "history")),
+		VersionTitle:  "secaudit v1.0.0-test",
+		OnlineMode:    true,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+
+	// 1) 진행 중 상태 렌더링 검증: 취약점 목록 영역에 진행률·단계·실시간 로그 출력 확인
+	application.state.Busy = true
+	application.state.ScanProgress = buildInitialScanProgress(audit.Request{
+		OSSNumbers: []string{"USN-6900-1", "CVE-2024-5535"},
+		Online:     true,
+		MaxWorkers: 4,
+	}, time.Now().Add(-2*time.Second))
+	application.applyProgressEvent(audit.ProgressEvent{
+		Phase:  "detect",
+		Label:  "OS 환경 감지 완료",
+		Detail: "Ubuntu 24.04.5 LTS (dpkg, amd64)",
+	})
+	application.applyProgressEvent(audit.ProgressEvent{
+		Phase:      "advisories",
+		Label:      "보안 권고 2건 병렬 분석 중 (1/2 완료)",
+		ItemID:     "USN-6900-1",
+		ItemTitle:  "OpenSSL vulnerability",
+		ItemStatus: advisory.StatusActionRequired,
+		Completed:  1,
+		Total:      2,
+	})
+	application.draw()
+
+	txt := screenText(sim)
+	for _, want := range []string{"스캔 진행 중", "50%", "USN-6900-1", "OpenSSL vulnerability", "실시간 감사 컨텍스트"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("expected live scan screen to contain %q", want)
+		}
+	}
+
+	// 2) 0건 스캔 완료 상태 배너 검증
+	cleanRep := &audit.AuditReport{
+		Metadata: audit.ReportMetadata{
+			ReportID:  "clean-1",
+			ScannedAt: time.Now().UTC(),
+			Hostname:  "ubuntu24044",
+			Mode:      "online",
+			ScanType:  "full-scan",
+		},
+		Packages: []sysenv.PackageInfo{{Name: "openssl", Version: "3.0.13", Installed: true}},
+		Findings: []audit.Finding{},
+	}
+	if err := cleanRep.SealIntegrity(); err != nil {
+		t.Fatalf("SealIntegrity: %v", err)
+	}
+	application.handleAsyncResult(asyncResultMsg{kind: "audit", report: cleanRep})
+	application.draw()
+
+	cleanTxt := screenText(sim)
+	if !strings.Contains(cleanTxt, "미적용 보안 패치가 없습니다") {
+		t.Fatalf("expected clean empty banner in Findings pane, got:\n%s", cleanTxt)
 	}
 }

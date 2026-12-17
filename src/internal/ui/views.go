@@ -121,6 +121,38 @@ type HitMap struct {
 	ListRows    []HitRegion
 }
 
+// ScanStageItem은 실시간 스캔 진행 패널의 단계 체크리스트 항목입니다.
+type ScanStageItem struct {
+	Phase  string
+	Label  string
+	Detail string
+	State  int // 0: 대기(○), 1: 진행 중(⠋), 2: 완료(✓)
+}
+
+// ScanLogLine은 실시간 스캔 진행 중 '취약점 목록' 영역에 누적 출력되는 항목 로그입니다.
+type ScanLogLine struct {
+	Timestamp string
+	Icon      string
+	Text      string
+	Status    advisory.FindingStatus
+}
+
+// ScanProgressState는 스캔/정밀 감사 동작 중 실시간으로 화면에 표시할 진행 상태입니다.
+type ScanProgressState struct {
+	Active       bool
+	Title        string
+	ModeLabel    string
+	Workers      int
+	StartedAt    time.Time
+	Phase        string
+	CurrentLabel string
+	Completed    int
+	Total        int
+	Targets      []string
+	Stages       []ScanStageItem
+	Logs         []ScanLogLine
+}
+
 // RenderState는 UI 렌더러가 화면을 그리기 위해 참조하는 순수 읽기 전용 스냅샷입니다.
 type RenderState struct {
 	Theme        Theme
@@ -137,6 +169,7 @@ type RenderState struct {
 	SpinnerFrame int
 	Toast        string
 	ToastIsError bool
+	ScanProgress ScanProgressState
 
 	Report          *audit.AuditReport
 	FilteredIndices []int
@@ -271,8 +304,13 @@ func renderTabBar(screen tcell.Screen, w int, st RenderState) []HitRegion {
 	if st.Report != nil {
 		findCnt = len(st.Report.Findings)
 	}
+	findTabLabel := fmt.Sprintf(" [1] Findings (%d) ", findCnt)
+	if st.ScanProgress.Active {
+		frame := spinnerFrames[st.SpinnerFrame%len(spinnerFrames)]
+		findTabLabel = fmt.Sprintf(" [1] %s Scanning... ", frame)
+	}
 	labels := []string{
-		fmt.Sprintf(" [1] Findings (%d) ", findCnt),
+		findTabLabel,
 		fmt.Sprintf(" [2] Packages (%d) ", len(st.Packages)),
 		" [3] New Audit ",
 		fmt.Sprintf(" [4] History & Diff (%d) ", len(st.HistoryEntries)),
@@ -378,6 +416,23 @@ func renderFindingsTab(screen tcell.Screen, area PanelRect, st RenderState, hm *
 		rightBorder = st.Theme.BorderFocus
 	}
 
+	if st.ScanProgress.Active {
+		frame := spinnerFrames[st.SpinnerFrame%len(spinnerFrames)]
+		elapsed := 0.0
+		if !st.ScanProgress.StartedAt.IsZero() {
+			elapsed = st.Now.Sub(st.ScanProgress.StartedAt).Seconds()
+			if elapsed < 0 {
+				elapsed = 0
+			}
+		}
+		leftTitle := fmt.Sprintf("%s 스캔 진행 중... (%.1fs)", frame, elapsed)
+		DrawBox(screen, leftRect, st.Theme.StatusWarn, leftTitle, st.Theme.StatusWarn)
+		DrawBox(screen, rightRect, st.Theme.Accent, "실시간 감사 컨텍스트 (Read-Only)", st.Theme.Accent)
+		renderScanProgressLeft(screen, leftRect, st, elapsed)
+		renderScanProgressRight(screen, rightRect, st)
+		return
+	}
+
 	DrawBox(screen, leftRect, leftBorder, fmt.Sprintf("취약점 목록 (%d)", len(st.FilteredIndices)), leftBorder)
 	DrawBox(screen, rightRect, rightBorder, "상세 분석 · 체인지로그 증적 · 조치 가이드", rightBorder)
 
@@ -390,8 +445,13 @@ func renderFindingsTab(screen tcell.Screen, area PanelRect, st RenderState, hm *
 	}
 
 	visibleRows := leftRect.H - 3
-	if st.Report == nil || len(st.FilteredIndices) == 0 {
-		msg := "표시할 점검 항목이 없습니다. [3] New Audit 또는 [r] 전체 스캔을 실행하세요."
+	if st.Report == nil {
+		msg := "아직 실행된 감사가 없습니다. [3] New Audit 또는 [r] 전체 스캔을 실행하세요."
+		DrawString(screen, leftRect.X+2, leftRect.Y+3, TruncateDisplay(msg, innerW-2, "…"), st.Theme.Dim)
+	} else if len(st.Report.Findings) == 0 {
+		renderCleanEmptyLeft(screen, leftRect, st)
+	} else if len(st.FilteredIndices) == 0 {
+		msg := "현재 필터/검색 조건에 일치하는 항목이 없습니다 ([f] 필터 변경 / [Esc] 검색 초기화)."
 		DrawString(screen, leftRect.X+2, leftRect.Y+3, TruncateDisplay(msg, innerW-2, "…"), st.Theme.Dim)
 	} else {
 		for row := 0; row < visibleRows; row++ {
@@ -422,6 +482,217 @@ func renderFindingsTab(screen tcell.Screen, area PanelRect, st RenderState, hm *
 
 	// 우측 상세 패널
 	renderFindingDetail(screen, rightRect, st)
+}
+
+func renderCleanEmptyLeft(screen tcell.Screen, rect PanelRect, st RenderState) {
+	innerW := rect.W - 4
+	if innerW < 12 || rect.H < 6 || st.Report == nil {
+		return
+	}
+	y := rect.Y + 3
+	x := rect.X + 2
+	for _, wl := range WrapText("✅ 보안 점검 완료 — 미적용 보안 패치가 없습니다!", innerW) {
+		if y >= rect.Y+rect.H-2 {
+			break
+		}
+		DrawString(screen, x, y, wl, st.Theme.StatusOK)
+		y++
+	}
+	y++
+	lines := []string{
+		fmt.Sprintf("점검 유형   : %s (%s)", st.Report.Metadata.ScanType, st.Report.Metadata.Mode),
+		fmt.Sprintf("점검 시각   : %s", st.Report.Metadata.ScannedAt.Local().Format("2006-01-02 15:04:05")),
+		fmt.Sprintf("설치 패키지 : %d개 확인됨", len(st.Report.Packages)),
+		fmt.Sprintf("소요 시간   : %d ms", st.Report.Metadata.DurationMS),
+		fmt.Sprintf("SHA-256     : %s…", truncateHash(st.Report.Integrity.SHA256)),
+	}
+	for _, l := range lines {
+		if y >= rect.Y+rect.H-2 {
+			break
+		}
+		DrawString(screen, x, y, TruncateDisplay(l, innerW, "…"), st.Theme.Base)
+		y++
+	}
+	if y+1 < rect.Y+rect.H-1 {
+		for _, wl := range WrapText("안내: [4] History & Diff에서 과거 시점과의 변화를 비교할 수 있습니다.", innerW) {
+			if y+1 >= rect.Y+rect.H-1 {
+				break
+			}
+			DrawString(screen, x, y+1, wl, st.Theme.Dim)
+			y++
+		}
+	}
+}
+
+func renderScanProgressLeft(screen tcell.Screen, rect PanelRect, st RenderState, elapsed float64) {
+	innerW := rect.W - 4
+	if innerW < 12 || rect.H < 6 {
+		return
+	}
+	sp := st.ScanProgress
+	frame := spinnerFrames[st.SpinnerFrame%len(spinnerFrames)]
+	x := rect.X + 2
+	y := rect.Y + 1
+	maxY := rect.Y + rect.H - 1
+
+	DrawString(screen, x, y, TruncateDisplay(fmt.Sprintf("%s %s", frame, sp.Title), innerW, "…"), st.Theme.StatusWarn)
+	y++
+	if y < maxY {
+		meta := fmt.Sprintf("모드: %s │ 워커: %d │ 경과: %.1fs", sp.ModeLabel, sp.Workers, elapsed)
+		DrawString(screen, x, y, TruncateDisplay(meta, innerW, "…"), st.Theme.Dim)
+		y++
+	}
+	if y < maxY {
+		barW := minInt(26, maxInt(10, innerW-18))
+		bar := buildProgressBar(barW, sp.Completed, sp.Total, st.SpinnerFrame)
+		DrawString(screen, x, y, TruncateDisplay(bar, innerW, "…"), st.Theme.Accent)
+		y++
+	}
+	if y < maxY && sp.CurrentLabel != "" {
+		DrawString(screen, x, y, TruncateDisplay("현재 작업: "+sp.CurrentLabel, innerW, "…"), st.Theme.Base)
+		y++
+	}
+
+	if y < maxY {
+		y++
+	}
+	if y < maxY && len(sp.Stages) > 0 {
+		DrawString(screen, x, y, "진행 단계:", st.Theme.ColHeader)
+		y++
+		for _, stage := range sp.Stages {
+			if y >= maxY-2 {
+				break
+			}
+			icon := "○"
+			style := st.Theme.Dim
+			switch stage.State {
+			case 1:
+				icon = frame
+				style = st.Theme.StatusWarn
+			case 2:
+				icon = "✓"
+				style = st.Theme.StatusOK
+			}
+			txt := fmt.Sprintf("  %s %s", icon, stage.Label)
+			if stage.Detail != "" {
+				txt += " — " + stage.Detail
+			}
+			DrawString(screen, x, y, TruncateDisplay(txt, innerW, "…"), style)
+			y++
+		}
+	}
+
+	if y < maxY {
+		DrawString(screen, x, y, strings.Repeat("─", minInt(innerW, 56)), st.Theme.Dim)
+		y++
+	}
+	if y < maxY {
+		DrawString(screen, x, y, fmt.Sprintf("실시간 스캐닝 목록 (%d건 처리):", len(sp.Logs)), st.Theme.ColHeader)
+		y++
+	}
+
+	avail := maxY - y
+	if avail <= 0 {
+		return
+	}
+	if len(sp.Logs) == 0 {
+		DrawString(screen, x, y, TruncateDisplay("  "+frame+" 시스템 패키지·보안 권고 데이터 수집 대기 중...", innerW, "…"), st.Theme.Dim)
+		return
+	}
+	startIdx := 0
+	if len(sp.Logs) > avail {
+		startIdx = len(sp.Logs) - avail
+	}
+	for i := startIdx; i < len(sp.Logs) && y < maxY; i++ {
+		lg := sp.Logs[i]
+		style := st.Theme.Base
+		if lg.Status != "" {
+			style = statusStyle(st.Theme, lg.Status)
+		}
+		line := fmt.Sprintf("  %s %s %s", lg.Timestamp, lg.Icon, lg.Text)
+		DrawString(screen, x, y, TruncateDisplay(line, innerW, "…"), style)
+		y++
+	}
+}
+
+func renderScanProgressRight(screen tcell.Screen, rect PanelRect, st RenderState) {
+	innerW := rect.W - 4
+	if innerW < 12 || rect.H < 6 {
+		return
+	}
+	sp := st.ScanProgress
+	x := rect.X + 2
+	y := rect.Y + 2
+	maxY := rect.Y + rect.H - 1
+
+	rows := []struct {
+		k, v string
+		st   tcell.Style
+	}{
+		{"호스트      : ", st.OSInfo.Hostname, st.Theme.Base},
+		{"시스템      : ", fmt.Sprintf("%s (%s)", st.OSInfo.OSDesc, st.OSInfo.PkgMgr), st.Theme.Base},
+		{"커널        : ", st.OSInfo.Kernel, st.Theme.Dim},
+		{"조회 모드   : ", sp.ModeLabel, st.Theme.Accent},
+		{"병렬 워커   : ", fmt.Sprintf("%d workers", sp.Workers), st.Theme.Base},
+		{"실행 안전성 : ", "Read-Only (시스템 패키지·설정 무변경)", st.Theme.StatusOK},
+	}
+	for _, r := range rows {
+		if y >= maxY {
+			return
+		}
+		DrawString(screen, x, y, TruncateDisplay(r.k+r.v, innerW, "…"), r.st)
+		y++
+	}
+
+	if y+1 < maxY && len(sp.Targets) > 0 {
+		y++
+		DrawString(screen, x, y, fmt.Sprintf("검사 대상 (%d건):", len(sp.Targets)), st.Theme.ColHeader)
+		y++
+		joined := strings.Join(sp.Targets, ", ")
+		for _, wl := range WrapText(joined, innerW-2) {
+			if y >= maxY-2 {
+				break
+			}
+			DrawString(screen, x+2, y, wl, st.Theme.Base)
+			y++
+		}
+	}
+
+	if y+2 < maxY {
+		y++
+		DrawString(screen, x, y, TruncateDisplay("안내: 점검이 완료되면 취약점 목록 및 상세 증적이 자동으로 표시됩니다.", innerW, "…"), st.Theme.Dim)
+	}
+}
+
+func buildProgressBar(barW, completed, total, frame int) string {
+	if barW < 6 {
+		barW = 6
+	}
+	if total > 0 {
+		if completed > total {
+			completed = total
+		}
+		if completed < 0 {
+			completed = 0
+		}
+		filled := (completed * barW) / total
+		pct := (completed * 100) / total
+		return fmt.Sprintf("[%s%s] %d/%d (%d%%)",
+			strings.Repeat("█", filled),
+			strings.Repeat("░", barW-filled),
+			completed, total, pct)
+	}
+	// 확정 Total이 없는 단계(단일 OS 패키지 매니저 명령 실행 중): 좌우 왕복 펄스 바
+	seg := maxInt(3, barW/4)
+	span := maxInt(1, barW-seg)
+	pos := frame % (span * 2)
+	if pos > span {
+		pos = span*2 - pos
+	}
+	return fmt.Sprintf("[%s%s%s] 스캔 진행 중",
+		strings.Repeat("░", pos),
+		strings.Repeat("█", seg),
+		strings.Repeat("░", maxInt(0, barW-pos-seg)))
 }
 
 func formatFindingHeader(w int) string {
@@ -497,6 +768,11 @@ func renderFindingDetail(screen tcell.Screen, rect PanelRect, st RenderState) {
 		return
 	}
 	if st.Report == nil || len(st.FilteredIndices) == 0 || st.FindingCursor < 0 || st.FindingCursor >= len(st.FilteredIndices) {
+		if st.Report != nil && len(st.Report.Findings) == 0 {
+			DrawString(screen, rect.X+2, rect.Y+2, "✅ 현재 시스템에 미적용 보안 패치가 없습니다.", st.Theme.StatusOK)
+			DrawString(screen, rect.X+2, rect.Y+4, "특정 권고번호(USN/RHSA/DSA/CVE)를 정밀 조회하려면 [3] New Audit를 사용하세요.", st.Theme.Dim)
+			return
+		}
 		DrawString(screen, rect.X+2, rect.Y+2, "좌측 목록에서 취약점 항목을 선택하면 상세 내역이 표시됩니다.", st.Theme.Dim)
 		return
 	}
