@@ -1,4 +1,4 @@
-.TH SECAUDIT.CONF 5 "2026-12-17" "secaudit dev" "File Formats"
+.TH SECAUDIT.CONF 5 "2026-12-18" "secaudit dev" "File Formats"
 .SH NAME
 secaudit.conf \- secaudit 전역 설정 파일(config.json) 형식
 .SH DESCRIPTION
@@ -21,7 +21,7 @@ TUI 컬러 테마 프리셋.
 기본 보고서 내보내기 포맷 (\fBtxt\fR, \fBjson\fR, \fBhtml\fR, \fBmd\fR, \fBcsv\fR, \fBsarif\fR; 기본값: \fBjson\fR).
 .TP
 .B default_output_dir
-[5] Export 탭의 기본 출력 디렉토리 (기본값: \fB.\fR).
+[5] Export 탭의 기본 출력 디렉토리 (기본값: \fI~/.local/share/secaudit/export\fR).
 .TP
 .B history_dir
 감사 스냅샷 이력 저장 디렉토리 (기본값: \fI~/.local/share/secaudit/history\fR).
@@ -42,7 +42,7 @@ TUI에서 감사 완료 시 자동으로 이력에 저장할지 여부 (기본�
   "mouse_scroll_lines": 3,
   "split_ratio": 0.45,
   "default_format": "json",
-  "default_output_dir": ".",
+  "default_output_dir": "/home/user/.local/share/secaudit/export",
   "history_dir": "/home/user/.local/share/secaudit/history",
   "history_retention_days": 90,
   "auto_save_history": true,
