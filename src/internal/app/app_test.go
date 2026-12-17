@@ -348,4 +348,17 @@ func TestApp_UXFeedbackBatch1(t *testing.T) {
 	if !strings.Contains(diffTxt, "Old(★): rep-old") || !strings.Contains(diffTxt, "-해결:50") {
 		t.Fatalf("expected sticky diff header to remain visible while scrolled")
 	}
+
+	// 5) 상단 타이틀 영역 @<hostname> 배지 (로컬 / 타 서버 보고서 / Busy 중 유지) 검증
+	application.state.OSInfo.Hostname = "local-dev"
+	application.state.Report = &audit.AuditReport{
+		Metadata: audit.ReportMetadata{Hostname: "prod-web-01"},
+	}
+	application.state.Busy = true
+	application.state.BusyMessage = "스캔 중"
+	application.draw()
+	hdrLine := strings.SplitN(screenText(sim), "\n", 2)[0]
+	if !strings.Contains(hdrLine, "@local-dev→@prod-web-01") {
+		t.Fatalf("expected header to show @local-dev→@prod-web-01 even while busy, got: %q", hdrLine)
+	}
 }

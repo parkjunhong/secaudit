@@ -25,6 +25,7 @@ type Theme struct {
 	Name            string
 	Base            tcell.Style
 	Header          tcell.Style
+	HeaderHost      tcell.Style
 	HeaderIssues    tcell.Style
 	Footer          tcell.Style
 	FooterAuthorCap tcell.Style
@@ -89,6 +90,7 @@ func themeTokyoNight() Theme {
 		Name:            config.ThemeTokyoNight,
 		Base:            base,
 		Header:          tcell.StyleDefault.Background(hdrBg).Foreground(hdrFg).Bold(true),
+		HeaderHost:      tcell.StyleDefault.Background(cyan).Foreground(darkFg).Bold(true),
 		HeaderIssues:    tcell.StyleDefault.Background(red).Foreground(tcell.ColorWhite).Bold(true),
 		Footer:          tcell.StyleDefault.Background(hdrBg).Foreground(tcell.NewRGBColor(0xa9, 0xb1, 0xd6)),
 		FooterAuthorCap: tcell.StyleDefault.Background(hdrBg).Foreground(yellow),
@@ -140,6 +142,7 @@ func themeCatppuccinMocha() Theme {
 		Name:            config.ThemeCatppuccinMocha,
 		Base:            base,
 		Header:          tcell.StyleDefault.Background(hdrBg).Foreground(blue).Bold(true),
+		HeaderHost:      tcell.StyleDefault.Background(sky).Foreground(crust).Bold(true),
 		HeaderIssues:    tcell.StyleDefault.Background(red).Foreground(crust).Bold(true),
 		Footer:          tcell.StyleDefault.Background(hdrBg).Foreground(tcell.NewRGBColor(0xba, 0xc2, 0xde)),
 		FooterAuthorCap: tcell.StyleDefault.Background(hdrBg).Foreground(yellow),
@@ -177,6 +180,7 @@ func themeHighContrast() Theme {
 		Name:            config.ThemeHighContrast,
 		Base:            tcell.StyleDefault.Foreground(tcell.ColorWhite),
 		Header:          tcell.StyleDefault.Background(tcell.ColorNavy).Foreground(tcell.ColorWhite).Bold(true),
+		HeaderHost:      tcell.StyleDefault.Background(tcell.ColorAqua).Foreground(tcell.ColorBlack).Bold(true),
 		HeaderIssues:    tcell.StyleDefault.Background(tcell.ColorRed).Foreground(tcell.ColorWhite).Bold(true),
 		Footer:          tcell.StyleDefault.Background(tcell.ColorNavy).Foreground(tcell.ColorWhite),
 		FooterAuthorCap: tcell.StyleDefault.Background(tcell.ColorNavy).Foreground(tcell.ColorYellow),
@@ -214,6 +218,7 @@ func themeClassic() Theme {
 		Name:            config.ThemeClassic,
 		Base:            tcell.StyleDefault,
 		Header:          tcell.StyleDefault.Background(tcell.ColorTeal).Foreground(tcell.ColorBlack).Bold(true),
+		HeaderHost:      tcell.StyleDefault.Background(tcell.ColorAqua).Foreground(tcell.ColorBlack).Bold(true),
 		HeaderIssues:    tcell.StyleDefault.Background(tcell.ColorMaroon).Foreground(tcell.ColorWhite).Bold(true),
 		Footer:          tcell.StyleDefault.Background(tcell.ColorTeal).Foreground(tcell.ColorBlack),
 		FooterAuthorCap: tcell.StyleDefault.Background(tcell.ColorTeal).Foreground(tcell.ColorOlive),

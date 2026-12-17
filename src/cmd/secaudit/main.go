@@ -220,6 +220,7 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 				InitialReport: rep,
 				InitialPath:   loadedPath,
 				VersionTitle:  FormatVersionTitle(),
+				ShortTitle:    fmt.Sprintf("%s %s", config.AppName, Version),
 				OnlineMode:    onlineMode,
 			})
 		}
@@ -237,6 +238,7 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 			ConfigManager: cfgMgr,
 			HistoryStore:  histStore,
 			VersionTitle:  FormatVersionTitle(),
+			ShortTitle:    fmt.Sprintf("%s %s", config.AppName, Version),
 			OnlineMode:    onlineMode,
 		})
 	}
@@ -296,6 +298,7 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 			InitialReport: rep,
 			InitialPath:   savedPath,
 			VersionTitle:  FormatVersionTitle(),
+			ShortTitle:    fmt.Sprintf("%s %s", config.AppName, Version),
 			OnlineMode:    onlineMode,
 		})
 	}
