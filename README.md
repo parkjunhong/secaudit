@@ -91,6 +91,18 @@ make bundle          # 4개 플랫폼(linux|darwin x amd64|arm64) 번들 및 SHA
 make verify-bundle   # 번들 구조·버전·SHA256 무결성 검증
 ```
 
+## 📚 로드맵 및 설계 문서
+
+향후 `secaudit`의 보안 기능 강화 방향(`v1.1.0` ~ `v3.0.0`)과 아키텍처 상세 설계는 [`docs/`](docs/README.md) 디렉토리에서 관리합니다.
+
+- **[문서 허브](docs/README.md)** — 전체 문서 인덱스 및 버전별 진화 요약
+- **[보안 강화 로드맵 및 개발계획서](docs/roadmap/01-security-enhancement-roadmap.md)** — Air-gapped 오프라인 DB, KEV/EPSS, 미재시작 프로세스 탐지, Policy-as-Code, Ed25519 서명, KISA/CIS 컴플라이언스, FIM/인증서/SBOM, Agentless Fleet 단계별 계획
+- **[KISA / CIS OS 컴플라이언스 카탈로그](docs/roadmap/02-compliance-catalog-kisa-cis.md)** — 6대 도메인 42개 OS 하드닝 점검 항목 명세
+- **[확장 모듈 아키텍처 설계서](docs/architecture/01-extensible-module-architecture.md)** — `AuditModule`, 오프라인 DB, 위험 점수, 정책·서명 기술 설계
+- **[릴리스 및 `sciectl` 연동 가이드](docs/guides/01-release-and-sciectl-integration.md)** — 릴리스 절차, `.release` 매니페스트 및 폐쇄망 운영
+
+---
+
 ## 📄 라이선스
 
 Apache License 2.0
