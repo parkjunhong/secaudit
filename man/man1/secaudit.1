@@ -1,0 +1,96 @@
+.TH SECAUDIT 1 "2026-12-17" "secaudit dev" "User Commands"
+.SH NAME
+secaudit \- OS 패키지·보안 권고(USN/DSA/RHSA 등) 패치 감사 및 Interactive TUI 보안 점검 도구
+.SH SYNOPSIS
+.B secaudit
+[\fIOPTIONS\fR]
+.SH DESCRIPTION
+.B secaudit
+(Security Audit)는 Linux(Ubuntu, Debian, RHEL, Rocky, AlmaLinux, openSUSE/SLES, Arch, Alpine) 및 macOS 환경에서
+패키지 설치 상태 검사, OS 보안 권고번호 및 CVE 기반 정밀 감사, 능동적 전체 시스템 보안 패치 스캔,
+블록 단위 체인지로그 증적 추출, SHA-256 무결성 기반 이력 관리 및 시점 간 Diff,
+6종 다중 포맷 보고서 생성을 수행하는 Go 단일 정적 바이너리 Hybrid CLI + TUI 도구입니다.
+
+인자 없이 대화형 터미널(TTY)에서 실행하면 Interactive TUI 워크벤치가 열리며,
+\fB--scan\fR, \fB--package\fR, \fB--oss-number\fR 등을 지정하면 Headless CLI 모드로 즉시 실행됩니다.
+모든 점검 동작은 대상 시스템을 변경하지 않는 Read-Only 원칙을 준수합니다.
+.SH OPTIONS
+모든 옵션은 Long Option 전용으로 동작합니다.
+.TP
+.B \-\-scan
+현재 시스템의 미적용 보안 패치를 능동적으로 전수 스캔합니다.
+.TP
+.BI \-\-package " <이름...>"
+설치 여부 및 버전을 검사할 패키지명을 지정합니다 (공백 또는 콤마 구분, 반복 가능).
+.TP
+.BI \-\-oss-number " <번호...>"
+감사할 OS 보안 권고번호(USN, DSA, DLA, RHSA, RLSA, ALSA, openSUSE-SU, ASA, HT) 또는 CVE 번호를 지정합니다.
+.TP
+.B \-\-show-changelog
+지정 패키지의 전체 체인지로그 텍스트를 출력합니다 (\fB--package\fR 필수).
+.TP
+.B \-\-tui
+감사 결과 또는 \fB--view\fR 대상을 Interactive TUI 워크벤치로 엽니다.
+.TP
+.BI \-\-view " <파일|ID>"
+저장된 JSON 감사 보고서(로컬 이력 또는 타 호스트 수집본)를 열람합니다.
+.TP
+.BI \-\-diff " <old> <new>"
+두 시점의 감사 보고서 간 취약점 변화(+신규, -해결, =지속)를 비교합니다.
+.TP
+.B \-\-history
+로컬 이력 저장소에 보관된 감사 스냅샷 목록을 출력합니다.
+.TP
+.BI \-\-format " <txt|json|html|md|csv|sarif>"
+출력 보고서 포맷을 지정합니다 (기본값: txt).
+.TP
+.BI \-\-output " <경로>"
+감사 보고서를 지정 파일에 저장합니다 (txt는 요약 우선 순서로 자동 배치).
+.TP
+.B \-\-save
+Headless 점검 결과를 로컬 이력 저장소에 SHA-256 무결성과 함께 저장합니다.
+.TP
+.BI \-\-fail-on " <critical|high|medium|low|any>"
+지정 임계치 이상의 미조치 취약점이 존재하면 종료 코드 2를 반환합니다.
+.TP
+.B \-\-offline
+폐쇄망 환경에서 외부 API 접속을 차단하고 로컬 캐시·체인지로그만 검사합니다.
+.TP
+.BI \-\-workers " <N>"
+병렬 원격 권고 조회 워커 수를 지정합니다 (1~16, 기본값: 4).
+.TP
+.BI \-\-config " <경로>"
+설정 파일(config.json) 경로를 지정합니다.
+.TP
+.BI \-\-history-dir " <경로>"
+로컬 이력 저장 디렉토리를 지정합니다.
+.TP
+.B \-\-verbose
+상세 디버그 로그를 표준 에러로 출력합니다.
+.TP
+.B \-\-version
+버전 정보를 출력하고 종료합니다.
+.TP
+.B \-\-help
+도움말을 출력하고 종료합니다.
+.SH EXIT STATUS
+.TP
+.B 0
+정상 완료 (또는 \fB--fail-on\fR 기준 미조치 취약점 없음).
+.TP
+.B 1
+인자 오류, 실행 오류 또는 입출력 오류.
+.TP
+.B 2
+\fB--fail-on\fR 임계치 이상의 미조치 보안 취약점 발견.
+.SH FILES
+.TP
+.I ~/.config/secaudit/config.json
+전역 설정 파일. 상세 스키마는 \fBsecaudit.conf\fR(5) 참조.
+.TP
+.I ~/.local/share/secaudit/history/
+로컬 감사 이력 스냅샷(.json) 및 index.json 저장 디렉토리.
+.SH SEE ALSO
+.BR secaudit.conf (5)
+.SH AUTHOR
+Park Jun-Hong <parkjunhong77@gmail.com>
