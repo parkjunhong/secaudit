@@ -1,13 +1,13 @@
 // =======================================
 // @author : parkjunhong77@gmail.com
-// @title : OSC 52 및 로컬 클립보드 복사 유틸리티
+// @title : 다중 백엔드 클립보드 복사 유틸리티 (로컬 도구 + 순수 Go X11 + tcell/OSC52)
 // @license : Apache License 2.0
 // @since : 2026-12-17
 // @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher, Arch Linux, Alpine Linux
 // =======================================
 
-// Package clipboard는 로컬 데스크톱(pbcopy/wl-copy/xclip/xsel) 및 원격 SSH/tmux 환경(OSC 52)에서
-// 권고 조치 명령어와 감사 증적 텍스트를 안전하게 클립보드로 복사합니다.
+// Package clipboard는 로컬 도구(pbcopy/wl-copy/xclip/xsel), 순수 Go X11/XWayland(xgb) 및
+// 원격 SSH/터미널(tcell SetClipboard / OSC 52)을 순차 폴백하여 텍스트를 클립보드에 복사합니다.
 package clipboard
 
 import (
@@ -21,7 +21,10 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.17.1"
+const FileVersion = "2026.12.17.2"
+
+// ErrEmptyPayload는 복사할 텍스트가 비어 있을 때 반환됩니다.
+var ErrEmptyPayload = errors.New("복사할 텍스트가 비어 있습니다")
 
 // FormatOSC52는 주어진 텍스트에 대한 OSC 52 시퀀스를 생성합니다 (tmux/screen 패스스루 대응).
 func FormatOSC52(text string, inTmux, inScreen bool) string {
@@ -36,16 +39,36 @@ func FormatOSC52(text string, inTmux, inScreen bool) string {
 	return seq
 }
 
-// Copy는 로컬 클립보드 명령을 우선 시도하고, 실패하거나 원격 SSH 세션이면 OSC 52로 폴백 복사합니다.
+// Copy는 기본 X11 오너 없이 로컬 도구 → OSC 52 순으로 복사합니다.
 func Copy(text string) (string, error) {
+	return CopyWithBackends(text, nil, nil)
+}
+
+// CopyWithBackends는 로컬 클립보드 도구 → 순수 Go X11(X11Owner) → tcell SetClipboard → OSC 52 순으로 복사합니다.
+func CopyWithBackends(text string, x11 *X11Owner, setScreenClip func([]byte)) (string, error) {
 	if text == "" {
-		return "", errors.New("복사할 텍스트가 비어 있습니다")
+		return "", ErrEmptyPayload
 	}
 	inSSH := os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != ""
 	if !inSSH {
 		if method, ok := tryLocalClipboard(text); ok {
+			if setScreenClip != nil {
+				setScreenClip([]byte(text))
+			}
 			return method, nil
 		}
+		if x11 != nil {
+			if err := x11.SetText(text); err == nil {
+				if setScreenClip != nil {
+					setScreenClip([]byte(text))
+				}
+				return "X11", nil
+			}
+		}
+	}
+	if setScreenClip != nil {
+		setScreenClip([]byte(text))
+		return "OSC52(tcell)", nil
 	}
 	if err := WriteOSC52(os.Stdout, text); err != nil {
 		return "", err
