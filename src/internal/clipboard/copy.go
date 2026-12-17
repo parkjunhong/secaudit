@@ -21,7 +21,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.18.1"
+const FileVersion = "2026.12.18.2"
 
 // ErrEmptyPayload는 복사할 텍스트가 비어 있을 때 반환됩니다.
 var ErrEmptyPayload = errors.New("복사할 텍스트가 비어 있습니다")
@@ -129,7 +129,9 @@ func tryLocalClipboard(text string) (string, bool) {
 		if err := runClipboardCmd(c.clipboard, text); err == nil {
 			if len(c.primary) > 0 {
 				// 터미널 Shift+Insert / 마우스 가운데 클릭 일관성을 위해 PRIMARY 셀렉션도 동시 동기화
-				_ = runClipboardCmd(c.primary, text)
+				if primaryErr := runClipboardCmd(c.primary, text); primaryErr != nil {
+					return c.name, true
+				}
 			}
 			return c.name, true
 		}
