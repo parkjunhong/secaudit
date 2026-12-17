@@ -1,0 +1,353 @@
+// =======================================
+// @author : parkjunhong77@gmail.com
+// @title : secaudit Hybrid CLI + TUI 메인 진입점 및 실행 모드 라우터
+// @license : Apache License 2.0
+// @since : 2026-12-17
+// @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher, Arch Linux, Alpine Linux
+// =======================================
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/parkjunhong/secaudit/src/internal/app"
+	"github.com/parkjunhong/secaudit/src/internal/audit"
+	"github.com/parkjunhong/secaudit/src/internal/changelog"
+	"github.com/parkjunhong/secaudit/src/internal/config"
+	"github.com/parkjunhong/secaudit/src/internal/history"
+	"github.com/parkjunhong/secaudit/src/internal/report"
+	"github.com/parkjunhong/secaudit/src/internal/sysenv"
+)
+
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e *exitError) Error() string {
+	if e.err != nil {
+		return e.err.Error()
+	}
+	return fmt.Sprintf("exit status %d", e.code)
+}
+
+func (e *exitError) Unwrap() error { return e.err }
+
+func exitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var ee *exitError
+	if errors.As(err, &ee) {
+		return ee.code
+	}
+	return 1
+}
+
+type runtimeDeps struct {
+	isTTY       func() bool
+	isStdoutTTY func() bool
+	isStderrTTY func() bool
+	runner      sysenv.CommandRunner
+	runTUI      func(ctx context.Context, opts app.Options) error
+}
+
+func defaultRuntimeDeps() runtimeDeps {
+	return runtimeDeps{
+		isTTY:       defaultIsTTY,
+		isStdoutTTY: func() bool { return isCharDevice(os.Stdout) },
+		isStderrTTY: func() bool { return isCharDevice(os.Stderr) },
+		runner:      sysenv.ExecRunner{},
+		runTUI: func(ctx context.Context, opts app.Options) error {
+			signal.Ignore(os.Interrupt)
+			defer signal.Reset(os.Interrupt)
+			application, err := app.NewApp(opts)
+			if err != nil {
+				return err
+			}
+			return application.Run(ctx)
+		},
+	}
+}
+
+func isCharDevice(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return (info.Mode() & os.ModeCharDevice) != 0
+}
+
+func defaultIsTTY() bool {
+	return isCharDevice(os.Stdin) && isCharDevice(os.Stdout)
+}
+
+func debugLog(w io.Writer, enabled bool, format string, args ...any) {
+	if !enabled || w == nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "\033[1;34m[DEBUG]\033[0m "+format+"\n", args...); err != nil {
+		return
+	}
+}
+
+func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, deps runtimeDeps) error {
+	opts, err := ParseArgs(argv)
+	if err != nil {
+		if _, wErr := fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m %s\n도움말을 보려면 '%s --help'를 실행하세요.\n", err.Error(), config.AppName); wErr != nil {
+			return &exitError{code: 1, err: err}
+		}
+		return &exitError{code: 1, err: err}
+	}
+
+	if opts.Help {
+		WriteHelp(stdout)
+		return nil
+	}
+	if opts.Version {
+		if _, err := fmt.Fprintln(stdout, FormatVersionTitle()); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		return nil
+	}
+
+	cfgMgr := config.NewManager(opts.ConfigPath)
+	cfg := cfgMgr.Get()
+	histDir := cfg.HistoryDir
+	if opts.HistoryDir != "" {
+		histDir = config.ExpandPath(opts.HistoryDir)
+	}
+	histStore := history.NewStore(histDir)
+	workers := cfg.MaxWorkers
+	if opts.Workers != nil {
+		workers = *opts.Workers
+	}
+	onlineMode := !opts.Offline
+	engine := audit.NewEngine(deps.runner, Version)
+
+	debugLog(stderr, opts.Verbose, "config=%s history=%s online=%t workers=%d", cfgMgr.ConfigPath(), histDir, onlineMode, workers)
+
+	// 1) --show-changelog 단독 모드 (기존 patch-info 100% 호환)
+	if opts.ShowChangelog {
+		osInfo := sysenv.DetectOS(ctx, deps.runner)
+		for _, pkg := range opts.TargetPackages {
+			if _, err := fmt.Fprintf(stdout, "================================================================================\n 📄 패키지 전체 체인지로그: %s\n================================================================================\n", pkg); err != nil {
+				return &exitError{code: 1, err: err}
+			}
+			cl, _ := changelog.Fetch(ctx, deps.runner, pkg, osInfo.PkgMgr, onlineMode)
+			if cl == "" {
+				cl = "(체인지로그를 찾을 수 없습니다)"
+			}
+			if _, err := fmt.Fprintf(stdout, "%s\n\n", cl); err != nil {
+				return &exitError{code: 1, err: err}
+			}
+		}
+		return nil
+	}
+
+	// 2) --history 이력 목록 출력
+	if opts.ListHistory {
+		entries, err := histStore.List()
+		if err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		if len(entries) == 0 {
+			if _, err := fmt.Fprintln(stdout, "저장된 감사 이력이 없습니다."); err != nil {
+				return &exitError{code: 1, err: err}
+			}
+			return nil
+		}
+		if _, err := fmt.Fprintf(stdout, "%-24s  %-19s  %-16s  %-10s  %-7s  %s\n", "REPORT ID", "SCANNED AT", "HOST", "TYPE", "TOT/ACT", "SHA256"); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		for _, e := range entries {
+			hShort := e.SHA256
+			if len(hShort) > 12 {
+				hShort = hShort[:12]
+			}
+			if _, err := fmt.Fprintf(stdout, "%-24s  %-19s  %-16s  %-10s  %3d/%-3d  %s\n",
+				e.ReportID, e.ScannedAt.Local().Format("2006-01-02 15:04:05"), e.Hostname, e.ScanType, e.Total, e.ActionRequired, hShort); err != nil {
+				return &exitError{code: 1, err: err}
+			}
+		}
+		return nil
+	}
+
+	// 3) --diff 두 보고서 비교
+	if opts.DiffOld != "" && opts.DiffNew != "" {
+		oldRep, _, err := histStore.Load(opts.DiffOld)
+		if err != nil {
+			return &exitError{code: 1, err: fmt.Errorf("기준 보고서 로드 실패: %w", err)}
+		}
+		newRep, _, err := histStore.Load(opts.DiffNew)
+		if err != nil {
+			return &exitError{code: 1, err: fmt.Errorf("비교 보고서 로드 실패: %w", err)}
+		}
+		diff := audit.CompareReports(oldRep, newRep)
+		if _, err := io.WriteString(stdout, report.FormatDiffText(diff)); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		return nil
+	}
+
+	// 4) --view 저장된 JSON 보고서 열람
+	if opts.ViewTarget != "" {
+		rep, loadedPath, err := histStore.Load(opts.ViewTarget)
+		if err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		ok, _ := rep.VerifyIntegrity()
+		if !ok {
+			if _, err := fmt.Fprintln(stderr, "\033[1;33m[WARN]\033[0m 보고서의 SHA-256 무결성 해시가 본문과 일치하지 않습니다."); err != nil {
+				return &exitError{code: 1, err: err}
+			}
+		}
+		if opts.TUI || (opts.Format == "" && opts.OutputFile == "" && deps.isTTY != nil && deps.isTTY()) {
+			return deps.runTUI(ctx, app.Options{
+				Engine:        engine,
+				ConfigManager: cfgMgr,
+				HistoryStore:  histStore,
+				InitialReport: rep,
+				InitialPath:   loadedPath,
+				VersionTitle:  FormatVersionTitle(),
+				OnlineMode:    onlineMode,
+			})
+		}
+		return outputReport(stdout, stderr, rep, opts, deps)
+	}
+
+	// 5) 인자 없이 실행하거나 --tui만 지정한 경우: Interactive TUI 워크벤치 기동
+	if !opts.HasHeadlessQuery() {
+		if deps.isTTY == nil || !deps.isTTY() {
+			WriteHelp(stderr)
+			return &exitError{code: 1, err: ErrNotTTY}
+		}
+		return deps.runTUI(ctx, app.Options{
+			Engine:        engine,
+			ConfigManager: cfgMgr,
+			HistoryStore:  histStore,
+			VersionTitle:  FormatVersionTitle(),
+			OnlineMode:    onlineMode,
+		})
+	}
+
+	// 6) Headless 감사 실행 (--scan / --package / --oss-number)
+	spinnerEnabled := !opts.Verbose && deps.isStderrTTY != nil && deps.isStderrTTY()
+	spinner := NewStepSpinner(stderr, spinnerEnabled)
+	spinner.Start("보안 감사 초기화 중")
+
+	rep, runErr := engine.Run(ctx, audit.Request{
+		TargetPackages: opts.TargetPackages,
+		OSSNumbers:     opts.OSSNumbers,
+		ScanAll:        opts.ScanAll,
+		Online:         onlineMode,
+		Verbose:        opts.Verbose,
+		MaxWorkers:     workers,
+	}, func(pev audit.ProgressEvent) {
+		if pev.Label != "" {
+			spinner.UpdateLabel(pev.Label)
+		}
+	})
+	spinner.Clear()
+	if runErr != nil {
+		if _, err := fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m 감사 실행 실패: %v\n", runErr); err != nil {
+			return &exitError{code: 1, err: runErr}
+		}
+		return &exitError{code: 1, err: runErr}
+	}
+
+	savedPath := ""
+	if opts.SaveHistory {
+		p, sErr := histStore.Save(rep)
+		if sErr != nil {
+			if _, err := fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m 이력 저장 실패: %v\n", sErr); err != nil {
+				return &exitError{code: 1, err: sErr}
+			}
+		} else {
+			savedPath = p
+			if _, err := fmt.Fprintf(stderr, "\033[1;32m[INFO]\033[0m 이력 스냅샷 저장됨: %s\n", p); err != nil {
+				return &exitError{code: 1, err: err}
+			}
+			if _, pErr := histStore.Prune(cfg.HistoryRetentionDays); pErr != nil {
+				debugLog(stderr, opts.Verbose, "history prune warning: %v", pErr)
+			}
+		}
+	}
+
+	// --tui가 함께 지정된 경우 결과를 TUI로 바로 오픈
+	if opts.TUI {
+		if deps.isTTY == nil || !deps.isTTY() {
+			return &exitError{code: 1, err: ErrNotTTY}
+		}
+		return deps.runTUI(ctx, app.Options{
+			Engine:        engine,
+			ConfigManager: cfgMgr,
+			HistoryStore:  histStore,
+			InitialReport: rep,
+			InitialPath:   savedPath,
+			VersionTitle:  FormatVersionTitle(),
+			OnlineMode:    onlineMode,
+		})
+	}
+
+	if err := outputReport(stdout, stderr, rep, opts, deps); err != nil {
+		return err
+	}
+
+	if rep.MatchesFailThreshold(opts.FailOn) {
+		return &exitError{code: 2, err: fmt.Errorf("--fail-on %s 임계치 이상의 미조치 취약점이 발견되었습니다", opts.FailOn)}
+	}
+	return nil
+}
+
+func outputReport(stdout, stderr io.Writer, rep *audit.AuditReport, opts *CLIOptions, deps runtimeDeps) error {
+	useColor := deps.isStdoutTTY != nil && deps.isStdoutTTY()
+	consoleFmt := opts.Format
+	if consoleFmt == "" {
+		consoleFmt = "txt"
+	}
+
+	if err := report.Export(stdout, rep, consoleFmt, report.ExportOptions{
+		UseColor: useColor,
+		Verbose:  opts.Verbose,
+	}); err != nil {
+		return &exitError{code: 1, err: err}
+	}
+
+	if opts.OutputFile != "" {
+		fileFmt := opts.Format
+		if fileFmt == "" {
+			fileFmt = report.DetectFormatFromPath(opts.OutputFile)
+			if fileFmt == "" {
+				fileFmt = "txt"
+			}
+		}
+		if err := report.ExportToFile(opts.OutputFile, rep, fileFmt, report.ExportOptions{Verbose: opts.Verbose}); err != nil {
+			if _, wErr := fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m 보고서 파일 저장 실패: %v\n", err); wErr != nil {
+				return &exitError{code: 1, err: err}
+			}
+			return &exitError{code: 1, err: err}
+		}
+		if _, err := fmt.Fprintf(stderr, "\033[1;32m[INFO]\033[0m 감사 보고서가 파일로 저장되었습니다 (%s): %s\n", fileFmt, opts.OutputFile); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+	}
+	return nil
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := runWithDeps(ctx, os.Args[1:], os.Stdout, os.Stderr, defaultRuntimeDeps())
+	stop()
+	os.Exit(exitCode(err))
+}
