@@ -10,6 +10,7 @@ package app
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -360,5 +361,194 @@ func TestApp_UXFeedbackBatch1(t *testing.T) {
 	hdrLine := strings.SplitN(screenText(sim), "\n", 2)[0]
 	if !strings.Contains(hdrLine, "@local-dev→@prod-web-01") {
 		t.Fatalf("expected header to show @local-dev→@prod-web-01 even while busy, got: %q", hdrLine)
+	}
+}
+
+func TestApp_UXFeedbackBatch2(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 34)
+
+	dir := t.TempDir()
+	cfgMgr := config.NewManager(filepath.Join(dir, "config.json"))
+	hist := history.NewStore(filepath.Join(dir, "history"))
+
+	rep := &audit.AuditReport{
+		Metadata: audit.ReportMetadata{
+			ReportID:  "batch2-rep-1",
+			ScannedAt: time.Now().UTC(),
+			Hostname:  "audit-node",
+			Mode:      "offline",
+			ScanType:  "full-scan",
+			OSInfo:    sysenv.OSInfo{OSDesc: "Ubuntu 24.04", PkgMgr: "dpkg"},
+		},
+		Findings: []audit.Finding{
+			{
+				Advisory:   "USN-9854-1",
+				TitleShort: "RRDtool vuln",
+				TitleFull:  "RRDtool vulnerability",
+				Status:     advisory.StatusResolved,
+				StatusText: "해결됨",
+				Severity:   advisory.SeverityMedium,
+				Package:    "rrdtool",
+			},
+		},
+	}
+	if err := rep.SealIntegrity(); err != nil {
+		t.Fatalf("SealIntegrity: %v", err)
+	}
+	if _, err := hist.Save(rep); err != nil {
+		t.Fatalf("hist.Save: %v", err)
+	}
+
+	application, err := NewApp(Options{
+		Screen:        sim,
+		Engine:        audit.NewEngine(noopRunner{}, "v1.0.2-test"),
+		ConfigManager: cfgMgr,
+		HistoryStore:  hist,
+		VersionTitle:  "secaudit v1.0.2-test",
+		OnlineMode:    false,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	ctx := context.Background()
+
+	// 1) [3] New Audit 텍스트 입력 필드 2종: 방향키·Home/End·Delete 및 마우스 클릭 커서 이동
+	application.switchTab(ui.TabNewAudit)
+	application.draw()
+	for _, r := range "USN-6900" {
+		application.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
+	}
+	// 왼쪽 4칸 이동 후 'X' 중간 삽입 -> "USN-X6900"
+	for i := 0; i < 4; i++ {
+		application.handleKey(ctx, tcell.NewEventKey(tcell.KeyLeft, 0, tcell.ModNone))
+	}
+	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'X', tcell.ModNone))
+	if application.state.FormOSSInput != "USN-X6900" {
+		t.Fatalf("FormOSSInput after mid-insert = %q, want %q", application.state.FormOSSInput, "USN-X6900")
+	}
+	// Backspace로 'X' 제거, End로 끝 이동 후 "-1" 추가
+	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyBackspace2, 0, tcell.ModNone))
+	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyEnd, 0, tcell.ModNone))
+	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, '-', tcell.ModNone))
+	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, '1', tcell.ModNone))
+	if application.state.FormOSSInput != "USN-6900-1" {
+		t.Fatalf("FormOSSInput = %q, want %q", application.state.FormOSSInput, "USN-6900-1")
+	}
+
+	// 2) 패키지 입력 필드에 마우스 클릭으로 중간 커서 이동 검증
+	application.state.FormPkgInput = "openssl"
+	application.state.FormPkgCursor = 7
+	application.state.FormFocus = 1
+	application.draw()
+	if len(application.hitMap.NewAuditTextInputs) < 2 {
+		t.Fatalf("expected 2 NewAuditTextInputs, got %d", len(application.hitMap.NewAuditTextInputs))
+	}
+	pkgHit := application.hitMap.NewAuditTextInputs[1]
+	// "openssl"에서 4번째 글자('s') 위치 클릭 -> cursor=4
+	application.handleMouse(ctx, tcell.NewEventMouse(pkgHit.TextStartX+4, pkgHit.Rect.Y, tcell.Button1, tcell.ModNone))
+	if application.state.FormPkgCursor != 4 {
+		t.Fatalf("FormPkgCursor after click = %d, want 4", application.state.FormPkgCursor)
+	}
+	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyDelete, 0, tcell.ModNone))
+	if application.state.FormPkgInput != "opensl" {
+		t.Fatalf("FormPkgInput after Delete = %q, want %q", application.state.FormPkgInput, "opensl")
+	}
+
+	// 3) [4] History & Diff 마우스 더블클릭으로 스냅샷 열기 (드래그 오탐 방지 포함)
+	application.switchTab(ui.TabHistory)
+	application.draw()
+	if len(application.hitMap.ListRows) == 0 {
+		t.Fatal("expected at least 1 history row")
+	}
+	row0 := application.hitMap.ListRows[0]
+	// 첫 클릭 (선택만)
+	application.handleMouse(ctx, tcell.NewEventMouse(row0.Rect.X+2, row0.Rect.Y, tcell.Button1, tcell.ModNone))
+	if application.state.ActiveTab != ui.TabHistory {
+		t.Fatalf("single click should stay in TabHistory, got %v", application.state.ActiveTab)
+	}
+	// ButtonNone 없이 같은 행 재클릭(드래그 시뮬레이션) -> 열리지 않아야 함
+	application.handleMouse(ctx, tcell.NewEventMouse(row0.Rect.X+3, row0.Rect.Y, tcell.Button1, tcell.ModNone))
+	if application.state.ActiveTab != ui.TabHistory {
+		t.Fatalf("drag without release should not trigger double-click")
+	}
+	// 버튼 떼기(ButtonNone) 후 재클릭 -> 더블클릭 인식되어 Findings 탭으로 스냅샷 로드
+	application.handleMouse(ctx, tcell.NewEventMouse(row0.Rect.X+2, row0.Rect.Y, tcell.ButtonNone, tcell.ModNone))
+	application.handleMouse(ctx, tcell.NewEventMouse(row0.Rect.X+2, row0.Rect.Y, tcell.Button1, tcell.ModNone))
+	if application.state.ActiveTab != ui.TabFindings || application.state.Report == nil || application.state.Report.Metadata.ReportID != "batch2-rep-1" {
+		t.Fatalf("double-click should load history snapshot and switch to TabFindings, got tab=%v report=%v", application.state.ActiveTab, application.state.Report)
+	}
+
+	// 4) [5] Export: 기본 저장 경로($HOME/.local/share/secaudit/export), Ctrl+O(한글 'ㅐ' 포함) 파일 탐색기, 전체 경로 출력
+	application.switchTab(ui.TabExport)
+	application.draw()
+	wantExportSuffix := filepath.Join("secaudit", "export")
+	if !strings.Contains(application.state.ExportPath, wantExportSuffix) {
+		t.Fatalf("default ExportPath = %q, expected to contain %q", application.state.ExportPath, wantExportSuffix)
+	}
+
+	// Export 경로 입력창 마우스 클릭 커서 이동 + 방향키 편집
+	if application.hitMap.ExportTextInput == nil {
+		t.Fatal("expected ExportTextInput hit region")
+	}
+	expHit := application.hitMap.ExportTextInput
+	application.handleMouse(ctx, tcell.NewEventMouse(expHit.TextStartX+2, expHit.Rect.Y, tcell.Button1, tcell.ModNone))
+	if application.state.ExportField != 1 {
+		t.Fatalf("expected ExportField=1 after clicking path input, got %d", application.state.ExportField)
+	}
+
+	// 한글 키보드 상태에서 Ctrl+O (Ctrl+'ㅐ') -> 파일 탐색기 모달 오픈
+	customDir := filepath.Join(dir, "exports-sub")
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	application.state.ExportPath = filepath.Join(dir, "audit.json")
+	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'ㅐ', tcell.ModCtrl))
+	if application.state.Modal != ui.ModalFileBrowser {
+		t.Fatalf("expected ModalFileBrowser on Ctrl+'ㅐ', got %v", application.state.Modal)
+	}
+	application.draw()
+	// 탐색기에서 exports-sub 디렉토리 찾아 진입 후 Space로 현재 디렉토리 선택
+	foundSub := false
+	for i, ent := range application.state.FBEntries {
+		if ent.IsDir && ent.Name == "exports-sub" {
+			application.state.FBCursor = i
+			foundSub = true
+			break
+		}
+	}
+	if !foundSub {
+		t.Fatalf("expected exports-sub directory in file browser entries: %+v", application.state.FBEntries)
+	}
+	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	if application.state.FBDir != customDir {
+		t.Fatalf("FBDir = %q, want %q", application.state.FBDir, customDir)
+	}
+	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, ' ', tcell.ModNone))
+	if application.state.Modal != ui.ModalNone {
+		t.Fatalf("expected file browser closed after Space selection")
+	}
+	wantFullPath := filepath.Join(customDir, "audit.json")
+	if application.state.ExportPath != wantFullPath {
+		t.Fatalf("ExportPath = %q, want %q", application.state.ExportPath, wantFullPath)
+	}
+
+	// 파일 저장 실행 후 완료 메시지에 디렉토리명 포함 전체 절대경로 표시 검증
+	application.executeExport()
+	if !strings.Contains(application.state.LastExportMsg, "감사 증적 저장 완료 (JSON): "+wantFullPath) {
+		t.Fatalf("LastExportMsg = %q, want full path %q", application.state.LastExportMsg, wantFullPath)
+	}
+	if _, err := os.Stat(wantFullPath); err != nil {
+		t.Fatalf("exported file not created at %s: %v", wantFullPath, err)
+	}
+
+	// 5) 비영문 키보드 완성형 음절 단축키 검증: 한글 '뵤' ('ㅂ'->q + 'ㅛ'->y) -> 종료 확인 후 즉시 종료 반환
+	application.switchTab(ui.TabFindings)
+	if quit := application.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, '뵤', tcell.ModNone)); !quit {
+		t.Fatal("expected Hangul syllable '뵤' (q+y) to open quit modal and confirm quit")
 	}
 }
