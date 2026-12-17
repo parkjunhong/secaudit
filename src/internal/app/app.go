@@ -45,6 +45,7 @@ type Options struct {
 	InitialReport    *audit.AuditReport
 	InitialPath      string
 	VersionTitle     string
+	ShortTitle       string
 	OnlineMode       bool
 	AutoScanOnLaunch bool
 }
@@ -133,6 +134,7 @@ func NewApp(opts Options) (*App, error) {
 		state: ui.RenderState{
 			Theme:           ui.ResolveTheme(cfg.Theme),
 			VersionTitle:    opts.VersionTitle,
+			ShortTitle:      opts.ShortTitle,
 			OSInfo:          osInfo,
 			OnlineMode:      opts.OnlineMode,
 			ActiveTab:       ui.TabFindings,

@@ -168,6 +168,7 @@ type ScanProgressState struct {
 type RenderState struct {
 	Theme        Theme
 	VersionTitle string
+	ShortTitle   string
 	OSInfo       sysenv.OSInfo
 	OnlineMode   bool
 	ActiveTab    TabID
@@ -280,25 +281,6 @@ func Render(screen tcell.Screen, st RenderState) HitMap {
 func renderHeader(screen tcell.Screen, w int, st RenderState) PanelRect {
 	FillRect(screen, PanelRect{X: 0, Y: 0, W: w, H: 1}, st.Theme.Header)
 
-	host := st.OSInfo.Hostname
-	osDesc := st.OSInfo.OSDesc
-	if st.Report != nil && st.Report.Metadata.Hostname != "" {
-		host = st.Report.Metadata.Hostname
-		if st.Report.Metadata.OSInfo.OSDesc != "" {
-			osDesc = st.Report.Metadata.OSInfo.OSDesc
-		}
-	}
-	mode := "Online"
-	if !st.OnlineMode {
-		mode = "Offline"
-	}
-	clock := st.Now.Format("2006-01-02 15:04")
-	left := fmt.Sprintf(" 🛡️ %s │ %s (%s) │ Mode: %s │ %s", st.VersionTitle, host, osDesc, mode, clock)
-	if st.Busy {
-		frame := spinnerFrames[st.SpinnerFrame%len(spinnerFrames)]
-		left = fmt.Sprintf(" %s %s │ %s", frame, st.BusyMessage, st.VersionTitle)
-	}
-
 	issuesTxt := " [Issues] "
 	issuesW := DisplayWidth(issuesTxt)
 	issuesX := w - issuesW
@@ -306,7 +288,55 @@ func renderHeader(screen tcell.Screen, w int, st RenderState) PanelRect {
 		issuesX = 0
 	}
 
-	DrawString(screen, 0, 0, TruncateDisplay(left, issuesX-1, "…"), st.Theme.Header)
+	title := st.ShortTitle
+	if strings.TrimSpace(title) == "" {
+		title = st.VersionTitle
+	}
+	localHost := strings.TrimSpace(st.OSInfo.Hostname)
+	osDesc := st.OSInfo.OSDesc
+	reportHost := ""
+	if st.Report != nil {
+		reportHost = strings.TrimSpace(st.Report.Metadata.Hostname)
+		if st.Report.Metadata.OSInfo.OSDesc != "" {
+			osDesc = st.Report.Metadata.OSInfo.OSDesc
+		}
+	}
+
+	hostBadge := ""
+	switch {
+	case localHost != "" && reportHost != "" && reportHost != localHost:
+		hostBadge = fmt.Sprintf(" @%s→@%s ", localHost, reportHost)
+	case reportHost != "":
+		hostBadge = fmt.Sprintf(" @%s ", reportHost)
+	case localHost != "":
+		hostBadge = fmt.Sprintf(" @%s ", localHost)
+	}
+
+	curX := 0
+	appPart := fmt.Sprintf(" 🛡️ %s ", title)
+	if curX < issuesX-1 {
+		curX += DrawString(screen, curX, 0, TruncateDisplay(appPart, issuesX-1-curX, "…"), st.Theme.Header)
+	}
+	if hostBadge != "" && curX < issuesX-1 {
+		curX += DrawString(screen, curX, 0, TruncateDisplay(hostBadge, issuesX-1-curX, "…"), st.Theme.HeaderHost)
+	}
+
+	mode := "Online"
+	if !st.OnlineMode {
+		mode = "Offline"
+	}
+	clock := st.Now.Format("2006-01-02 15:04")
+	var tail string
+	if st.Busy {
+		frame := spinnerFrames[st.SpinnerFrame%len(spinnerFrames)]
+		tail = fmt.Sprintf(" │ %s %s", frame, st.BusyMessage)
+	} else {
+		tail = fmt.Sprintf(" │ %s │ %s │ %s", osDesc, mode, clock)
+	}
+	if curX < issuesX-1 {
+		DrawString(screen, curX, 0, TruncateDisplay(tail, issuesX-1-curX, "…"), st.Theme.Header)
+	}
+
 	DrawString(screen, issuesX, 0, issuesTxt, st.Theme.HeaderIssues)
 	return PanelRect{X: issuesX, Y: 0, W: issuesW, H: 1}
 }
