@@ -33,7 +33,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.18.1"
+const FileVersion = "2026.12.18.2"
 
 const (
 	issuesURL            = "https://github.com/parkjunhong/secaudit/issues"
@@ -1734,7 +1734,9 @@ func (a *App) openFileBrowser() {
 
 	if _, err := os.Stat(startDir); err != nil {
 		if startDir == defaultDir {
-			_ = os.MkdirAll(startDir, 0o755)
+			if mkErr := os.MkdirAll(startDir, 0o755); mkErr != nil {
+				a.setToast("기본 Export 디렉토리 생성 실패: "+mkErr.Error(), true)
+			}
 		}
 	}
 	startDir = resolveExistingDir(startDir)
@@ -1933,9 +1935,7 @@ func (a *App) handleFileBrowserKey(ev *tcell.EventKey) {
 				}
 				return
 			case 'd', 'D':
-				defDir := a.defaultExportDir()
-				_ = os.MkdirAll(defDir, 0o755)
-				a.loadFileBrowserDir(resolveExistingDir(defDir))
+				a.jumpToDefaultExportDir()
 				return
 			case 'q', 'Q':
 				a.state.Modal = ui.ModalNone
@@ -1965,9 +1965,7 @@ func (a *App) handleFileBrowserMouse(ev *tcell.EventMouse, scrollLines int) {
 			case 1:
 				a.applyFileBrowserPath(filepath.Join(a.state.FBDir, a.state.FBFileName))
 			case 2:
-				defDir := a.defaultExportDir()
-				_ = os.MkdirAll(defDir, 0o755)
-				a.loadFileBrowserDir(resolveExistingDir(defDir))
+				a.jumpToDefaultExportDir()
 			case 3:
 				a.state.FBShowHidden = !a.state.FBShowHidden
 				a.loadFileBrowserDir(a.state.FBDir)
@@ -1998,6 +1996,14 @@ func (a *App) handleFileBrowserMouse(ev *tcell.EventMouse, scrollLines int) {
 			return
 		}
 	}
+}
+
+func (a *App) jumpToDefaultExportDir() {
+	defDir := a.defaultExportDir()
+	if err := os.MkdirAll(defDir, 0o755); err != nil {
+		a.setToast("기본 Export 디렉토리 생성 실패: "+err.Error(), true)
+	}
+	a.loadFileBrowserDir(resolveExistingDir(defDir))
 }
 
 func (a *App) switchTab(tab ui.TabID) {

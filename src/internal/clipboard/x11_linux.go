@@ -97,9 +97,11 @@ func (o *X11Owner) claimSelectionsLocked() error {
 		return err
 	}
 	// 리눅스 터미널 Shift+Insert 및 마우스 가운데 클릭 붙여넣기 일관성을 위해 PRIMARY 셀렉션도 동시 소유
-	_ = xproto.SetSelectionOwnerChecked(
+	if err := xproto.SetSelectionOwnerChecked(
 		o.conn, o.win, xproto.AtomPrimary, xproto.TimeCurrentTime,
-	).Check()
+	).Check(); err != nil {
+		return nil
+	}
 	return nil
 }
 
