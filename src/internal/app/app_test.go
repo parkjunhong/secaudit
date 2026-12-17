@@ -219,3 +219,133 @@ func TestApp_ScanProgressViewAndCleanZeroFindings(t *testing.T) {
 		t.Fatalf("expected clean empty banner in Findings pane, got:\n%s", cleanTxt)
 	}
 }
+
+func TestApp_UXFeedbackBatch1(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(120, 30)
+
+	dir := t.TempDir()
+	application, err := NewApp(Options{
+		Screen:        sim,
+		Engine:        audit.NewEngine(noopRunner{}, "v1.0.1-test"),
+		ConfigManager: config.NewManager(filepath.Join(dir, "config.json")),
+		HistoryStore:  history.NewStore(filepath.Join(dir, "history")),
+		VersionTitle:  "secaudit v1.0.1-test",
+		OnlineMode:    true,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	ctx := context.Background()
+
+	// 1) 패널 폭 조절 (키보드 Shift+Right)
+	origRatio := application.state.SplitRatio
+	application.draw()
+	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyRight, 0, tcell.ModShift))
+	if application.state.SplitRatio <= origRatio {
+		t.Fatalf("expected SplitRatio to increase, got %.2f (orig %.2f)", application.state.SplitRatio, origRatio)
+	}
+
+	// 2) [2] Packages A-Z 인덱스 레일 클릭 점프
+	application.allPackages = []sysenv.PackageInfo{
+		{Name: "apt", Version: "2.7"},
+		{Name: "bash", Version: "5.2"},
+		{Name: "nginx", Version: "1.24"},
+		{Name: "zlib1g", Version: "1.3"},
+	}
+	application.rebuildFilteredPackages()
+	application.switchTab(ui.TabPackages)
+	application.draw()
+	if len(application.hitMap.PkgIndexRows) != 4 {
+		t.Fatalf("expected 4 unique alpha index entries (A,B,N,Z), got %d", len(application.hitMap.PkgIndexRows))
+	}
+	zRegion := application.hitMap.PkgIndexRows[3]
+	application.handleMouse(ctx, tcell.NewEventMouse(zRegion.Rect.X, zRegion.Rect.Y, tcell.Button1, tcell.ModNone))
+	if application.state.PkgCursor != 3 {
+		t.Fatalf("expected PkgCursor=3 (zlib1g) after clicking 'Z', got %d", application.state.PkgCursor)
+	}
+
+	// 3) [3] New Audit 마우스 클릭 포커스 + 커서 표시 + 모드 토글
+	application.switchTab(ui.TabNewAudit)
+	application.draw()
+	if len(application.hitMap.NewAuditRegions) < 5 {
+		t.Fatalf("expected 5 clickable NewAuditRegions, got %d", len(application.hitMap.NewAuditRegions))
+	}
+	pkgInput := application.hitMap.NewAuditRegions[1]
+	application.handleMouse(ctx, tcell.NewEventMouse(pkgInput.Rect.X+1, pkgInput.Rect.Y, tcell.Button1, tcell.ModNone))
+	application.draw()
+	if application.state.FormFocus != 1 || !application.hitMap.CursorVisible {
+		t.Fatalf("expected FormFocus=1 and CursorVisible=true, got (%d, %v)", application.state.FormFocus, application.hitMap.CursorVisible)
+	}
+	modeToggle := application.hitMap.NewAuditRegions[2]
+	beforeOnline := application.state.OnlineMode
+	application.handleMouse(ctx, tcell.NewEventMouse(modeToggle.Rect.X+1, modeToggle.Rect.Y, tcell.Button1, tcell.ModNone))
+	if application.state.OnlineMode == beforeOnline {
+		t.Fatal("expected clicking mode toggle to flip OnlineMode")
+	}
+
+	// 4) [4] History 기준(★) 토글 해제 + Diff Sticky Header + 마우스 스크롤 상한 클램핑
+	application.switchTab(ui.TabHistory)
+	application.state.HistoryEntries = []history.Entry{
+		{ReportID: "rep-new", ScannedAt: time.Now(), Hostname: "srv1", ScanType: "full-scan", Total: 0},
+		{ReportID: "rep-old", ScannedAt: time.Now().Add(-time.Hour), Hostname: "srv1", ScanType: "full-scan", Total: 50},
+	}
+	application.state.HistoryCursor = 1
+	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'b', tcell.ModNone))
+	if application.state.BaselineID != "rep-old" {
+		t.Fatalf("expected BaselineID=rep-old, got %q", application.state.BaselineID)
+	}
+	// 같은 항목에서 [b] 재입력 시 기준 해제
+	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyRune, 'b', tcell.ModNone))
+	if application.state.BaselineID != "" {
+		t.Fatalf("expected BaselineID cleared on second [b], got %q", application.state.BaselineID)
+	}
+
+	// 50건 Diff 아이템 스크롤 상한 클램핑 및 Sticky Header 고정 검증
+	diffItems := make([]audit.DiffItem, 50)
+	for i := range diffItems {
+		diffItems[i] = audit.DiffItem{
+			Kind:     audit.DiffResolved,
+			Advisory: "SEC-APT-pkg",
+			Package:  "pkg",
+			Title:    "resolved item",
+		}
+	}
+	application.state.DiffResult = &audit.DiffResult{
+		OldReportID:  "rep-old",
+		NewReportID:  "rep-new",
+		OldScannedAt: time.Now().Add(-time.Hour),
+		NewScannedAt: time.Now(),
+		ResolvedCnt:  50,
+		Items:        diffItems,
+	}
+	application.draw()
+	maxSc := application.hitMap.MaxDiffScroll
+	if maxSc <= 0 {
+		t.Fatalf("expected MaxDiffScroll > 0 for 50 items, got %d", maxSc)
+	}
+	rx := application.hitMap.RightPane.X + 2
+	ry := application.hitMap.RightPane.Y + 5
+	// 맨 아래를 넘겨 30회 연속 휠 다운
+	for i := 0; i < 30; i++ {
+		application.handleMouse(ctx, tcell.NewEventMouse(rx, ry, tcell.WheelDown, tcell.ModNone))
+	}
+	if application.state.DiffScroll != maxSc {
+		t.Fatalf("expected DiffScroll clamped at %d, got %d", maxSc, application.state.DiffScroll)
+	}
+	// 바로 1회 휠 업 시 감쇄 없이 즉시 위로 스크롤되어야 함
+	application.handleMouse(ctx, tcell.NewEventMouse(rx, ry, tcell.WheelUp, tcell.ModNone))
+	if application.state.DiffScroll >= maxSc {
+		t.Fatalf("expected immediate upward scroll on 1 WheelUp, still at %d (max %d)", application.state.DiffScroll, maxSc)
+	}
+	// 스크롤된 상태에서도 상단 Sticky Header 고정 여부 확인
+	application.draw()
+	diffTxt := screenText(sim)
+	if !strings.Contains(diffTxt, "Old(★): rep-old") || !strings.Contains(diffTxt, "-해결:50") {
+		t.Fatalf("expected sticky diff header to remain visible while scrolled")
+	}
+}
