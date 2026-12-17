@@ -1,0 +1,72 @@
+# =======================================
+# @author : parkjunhong77@gmail.com
+# @title : secaudit Bash 동적 자동완성 스크립트
+# @license : Apache License 2.0
+# @since : 2026-12-17
+# @version : dev
+# @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher, Arch Linux, Alpine Linux
+# =======================================
+
+_secaudit_installed_packages() {
+  if command -v dpkg-query >/dev/null 2>&1; then
+    dpkg-query -W -f='${Package}\n' 2>/dev/null
+  elif command -v rpm >/dev/null 2>&1; then
+    rpm -qa --qf '%{NAME}\n' 2>/dev/null
+  elif command -v pacman >/dev/null 2>&1; then
+    pacman -Qq 2>/dev/null
+  elif command -v apk >/dev/null 2>&1; then
+    apk info 2>/dev/null
+  elif command -v brew >/dev/null 2>&1; then
+    brew list -1 2>/dev/null
+  fi
+}
+
+_secaudit_completion() {
+  local cur prev opts formats fail_levels
+  COMPREPLY=()
+  cur="${COMP_WORDS[COMP_CWORD]}"
+  prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+  opts="--scan --package --oss-number --show-changelog --tui --view --diff --history --format --output --save --fail-on --offline --workers --config --history-dir --verbose --version --help"
+  formats="txt json html md csv sarif"
+  fail_levels="critical high medium low any"
+
+  case "${prev}" in
+    --format)
+      COMPREPLY=( $(compgen -W "${formats}" -- "${cur}") )
+      return 0
+      ;;
+    --fail-on)
+      COMPREPLY=( $(compgen -W "${fail_levels}" -- "${cur}") )
+      return 0
+      ;;
+    --output|--view|--diff|--config)
+      COMPREPLY=( $(compgen -f -- "${cur}") )
+      return 0
+      ;;
+    --history-dir)
+      COMPREPLY=( $(compgen -d -- "${cur}") )
+      return 0
+      ;;
+    --package)
+      local pkgs
+      pkgs="$(_secaudit_installed_packages)"
+      COMPREPLY=( $(compgen -W "${pkgs}" -- "${cur}") )
+      return 0
+      ;;
+    --oss-number)
+      COMPREPLY=( $(compgen -W "USN- DSA- DLA- RHSA- RLSA- ALSA- openSUSE-SU- SUSE-SU- ASA- HT CVE-" -- "${cur}") )
+      return 0
+      ;;
+  esac
+
+  if [[ "${cur}" == -* ]]; then
+    COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+    return 0
+  fi
+
+  COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+  return 0
+}
+
+complete -F _secaudit_completion secaudit
