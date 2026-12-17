@@ -124,7 +124,7 @@ func NewApp(opts Options) (*App, error) {
 		currentPath:   opts.InitialPath,
 		osInfo:        osInfo,
 		asyncCh:       make(chan asyncResultMsg, 8),
-		progressCh:    make(chan audit.ProgressEvent, 32),
+		progressCh:    make(chan audit.ProgressEvent, 128),
 		autoScanStart: opts.AutoScanOnLaunch,
 		state: ui.RenderState{
 			Theme:           ui.ResolveTheme(cfg.Theme),
@@ -206,9 +206,7 @@ func (a *App) Run(ctx context.Context) error {
 				a.draw()
 			}
 		case pev := <-a.progressCh:
-			if pev.Label != "" {
-				a.state.BusyMessage = pev.Label
-			}
+			a.applyProgressEvent(pev)
 			a.draw()
 		case msg := <-a.asyncCh:
 			a.handleAsyncResult(msg)
@@ -256,8 +254,11 @@ func (a *App) startAuditAsync(ctx context.Context, req audit.Request) {
 		return
 	}
 	a.state.Busy = true
+	a.state.ActiveTab = ui.TabFindings
+	a.state.FocusRight = false
 	a.state.BusyMessage = "보안 감사 준비 중..."
-	a.setToast("보안 감사를 시작했습니다 (Read-Only)...", false)
+	a.state.ScanProgress = buildInitialScanProgress(req, a.state.Now)
+	a.setToast("보안 감사를 시작했습니다 (Read-Only) — '취약점 목록'에서 실시간 진행 상황을 확인하세요.", false)
 
 	go func() {
 		rep, err := a.engine.Run(ctx, req, func(pev audit.ProgressEvent) {
@@ -274,6 +275,144 @@ func (a *App) startAuditAsync(ctx context.Context, req audit.Request) {
 		}
 		a.asyncCh <- asyncResultMsg{kind: "audit", report: rep, err: err, savedAs: savedAs}
 	}()
+}
+
+func buildInitialScanProgress(req audit.Request, now time.Time) ui.ScanProgressState {
+	title := "지정 권고·패키지 정밀 감사"
+	if req.ScanAll && len(req.OSSNumbers) > 0 {
+		title = "전체 시스템 스캔 + 지정 권고 정밀 감사"
+	} else if req.ScanAll {
+		title = "전체 시스템 보안 패치 스캔 (--scan)"
+	} else if len(req.TargetPackages) > 0 && len(req.OSSNumbers) == 0 {
+		title = "시스템 패키지 설치 상태 검사"
+	}
+
+	modeLabel := "온라인 (공식 보안 API + 로컬)"
+	if !req.Online {
+		modeLabel = "오프라인 (로컬 캐시·체인지로그 전용)"
+	}
+
+	stages := []ui.ScanStageItem{
+		{Phase: "detect", Label: "OS 환경 및 패키지 백엔드 감지", State: 1},
+		{Phase: "packages", Label: "패키지 설치 정보 수집", State: 0},
+	}
+	if req.ScanAll {
+		stages = append(stages, ui.ScanStageItem{Phase: "scan", Label: "전체 시스템 미적용 보안 패치 스캔", State: 0})
+	}
+	if len(req.OSSNumbers) > 0 {
+		stages = append(stages, ui.ScanStageItem{Phase: "advisories", Label: fmt.Sprintf("보안 권고·CVE 분석 (%d건)", len(req.OSSNumbers)), State: 0})
+	}
+	if req.ScanAll || len(req.OSSNumbers) > 0 {
+		stages = append(stages, ui.ScanStageItem{Phase: "changelog", Label: "로컬 체인지로그 교차 검증 및 증적 추출", State: 0})
+	}
+
+	var targets []string
+	targets = append(targets, req.OSSNumbers...)
+	for _, p := range req.TargetPackages {
+		targets = append(targets, "pkg:"+p)
+	}
+	workers := req.MaxWorkers
+	if workers <= 0 {
+		workers = 4
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	return ui.ScanProgressState{
+		Active:       true,
+		Title:        title,
+		ModeLabel:    modeLabel,
+		Workers:      workers,
+		StartedAt:    now,
+		Phase:        "detect",
+		CurrentLabel: "OS 환경 및 패키지 백엔드 감지 중...",
+		Targets:      targets,
+		Stages:       stages,
+	}
+}
+
+func (a *App) applyProgressEvent(pev audit.ProgressEvent) {
+	if pev.Label != "" {
+		a.state.BusyMessage = pev.Label
+	}
+	sp := &a.state.ScanProgress
+	if !sp.Active {
+		return
+	}
+	if pev.Phase != "" {
+		sp.Phase = pev.Phase
+	}
+	if pev.Label != "" {
+		sp.CurrentLabel = pev.Label
+	}
+	if pev.Total > 0 {
+		sp.Completed = pev.Completed
+		sp.Total = pev.Total
+	} else if pev.Phase != "advisories" && pev.Phase != "packages" && pev.Phase != "cross_verify" && pev.Phase != "changelog" {
+		sp.Completed = 0
+		sp.Total = 0
+	}
+
+	// 단계 체크리스트 상태 갱신
+	targetPhase := pev.Phase
+	if targetPhase == "cross_verify" {
+		targetPhase = "changelog"
+	}
+	matchedIdx := -1
+	for i := range sp.Stages {
+		if sp.Stages[i].Phase == targetPhase {
+			matchedIdx = i
+			break
+		}
+	}
+	if matchedIdx >= 0 {
+		for i := 0; i < matchedIdx; i++ {
+			sp.Stages[i].State = 2
+		}
+		if pev.Detail != "" {
+			sp.Stages[matchedIdx].Detail = pev.Detail
+			sp.Stages[matchedIdx].State = 2
+		} else if sp.Stages[matchedIdx].State < 2 {
+			sp.Stages[matchedIdx].State = 1
+		}
+	}
+	if pev.Phase == "done" {
+		for i := range sp.Stages {
+			sp.Stages[i].State = 2
+		}
+	}
+
+	// 실시간 스캐닝 항목 로그 추가
+	ts := a.state.Now.Format("15:04:05")
+	if pev.ItemID != "" {
+		icon := "🔍"
+		if pev.ItemStatus != "" {
+			icon = advisory.StatusEmoji(pev.ItemStatus)
+		} else if pev.Phase == "packages" {
+			icon = "📦"
+		}
+		txt := "[" + pev.ItemID + "]"
+		if pev.ItemTitle != "" {
+			txt += " " + pev.ItemTitle
+		}
+		sp.Logs = append(sp.Logs, ui.ScanLogLine{
+			Timestamp: ts,
+			Icon:      icon,
+			Text:      txt,
+			Status:    pev.ItemStatus,
+		})
+	} else if pev.Detail != "" {
+		sp.Logs = append(sp.Logs, ui.ScanLogLine{
+			Timestamp: ts,
+			Icon:      "✓",
+			Text:      pev.Detail,
+			Status:    advisory.StatusResolved,
+		})
+	}
+	if len(sp.Logs) > 120 {
+		sp.Logs = sp.Logs[len(sp.Logs)-120:]
+	}
 }
 
 func (a *App) handleAsyncResult(msg asyncResultMsg) {
@@ -293,6 +432,7 @@ func (a *App) handleAsyncResult(msg asyncResultMsg) {
 	case "audit":
 		a.state.Busy = false
 		a.state.BusyMessage = ""
+		a.state.ScanProgress.Active = false
 		if msg.err != nil {
 			a.setToast("보안 감사 실패: "+msg.err.Error(), true)
 			return
@@ -306,8 +446,12 @@ func (a *App) handleAsyncResult(msg asyncResultMsg) {
 		a.rebuildFilteredFindings()
 		a.reloadHistory()
 		a.refreshDefaultExportPath()
-		a.setToast(fmt.Sprintf("감사 완료: 총 %d건 (조치 필요 %d건, 완료 %d건)",
-			msg.report.Summary.Total, msg.report.Summary.ActionRequired, msg.report.Summary.Resolved), false)
+		if msg.report.Summary.Total == 0 {
+			a.setToast(fmt.Sprintf("✅ 감사 완료: 미적용 보안 패치 없음 (설치 패키지 %d개 점검)", len(msg.report.Packages)), false)
+		} else {
+			a.setToast(fmt.Sprintf("감사 완료: 총 %d건 (조치 필요 %d건, 완료 %d건)",
+				msg.report.Summary.Total, msg.report.Summary.ActionRequired, msg.report.Summary.Resolved), false)
+		}
 	}
 }
 

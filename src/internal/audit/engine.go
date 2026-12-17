@@ -33,14 +33,16 @@ type Request struct {
 	MaxWorkers     int
 }
 
-// ProgressEvent는 Headless CLI 스피너 또는 TUI 진행바에 실시간 전달되는 진행 이벤트입니다.
+// ProgressEvent는 Headless CLI 스피너 또는 TUI 실시간 스캔 패널에 전달되는 진행 이벤트입니다.
 type ProgressEvent struct {
-	Phase     string // detect | packages | scan | advisories | cross_verify | changelog | done
-	Label     string
-	ItemID    string
-	ItemTitle string
-	Completed int
-	Total     int
+	Phase      string // detect | packages | scan | advisories | cross_verify | changelog | done
+	Label      string
+	ItemID     string
+	ItemTitle  string
+	ItemStatus advisory.FindingStatus
+	Detail     string
+	Completed  int
+	Total      int
 }
 
 // ProgressFunc는 진행 상황 알림 콜백 함수입니다.
@@ -89,6 +91,11 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 
 	emit(ProgressEvent{Phase: "detect", Label: "OS 환경 및 패키지 백엔드 감지 중"})
 	osInfo := sysenv.DetectOS(ctx, e.Runner)
+	emit(ProgressEvent{
+		Phase:  "detect",
+		Label:  "OS 환경 감지 완료",
+		Detail: fmt.Sprintf("%s (%s, %s)", osInfo.OSDesc, osInfo.PkgMgr, osInfo.Arch),
+	})
 
 	modeStr := "online"
 	if !req.Online {
@@ -134,7 +141,18 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 			if info.Installed {
 				installedTargetPkgs = append(installedTargetPkgs, pkg)
 			}
-			emit(ProgressEvent{Phase: "packages", Label: "패키지 조회", ItemID: pkg, Completed: i + 1, Total: len(req.TargetPackages)})
+			pkgDetail := "미설치"
+			if info.Installed {
+				pkgDetail = "설치됨 (" + info.Version + ")"
+			}
+			emit(ProgressEvent{
+				Phase:     "packages",
+				Label:     fmt.Sprintf("패키지 조회 (%d/%d)", i+1, len(req.TargetPackages)),
+				ItemID:    pkg,
+				ItemTitle: pkgDetail,
+				Completed: i + 1,
+				Total:     len(req.TargetPackages),
+			})
 		}
 	} else if req.ScanAll {
 		emit(ProgressEvent{Phase: "packages", Label: "시스템 설치 패키지 인벤토리 수집 중"})
@@ -143,18 +161,39 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 		} else {
 			report.Packages = sysenv.ListInstalledPackages(ctx, e.Runner, osInfo.PkgMgr)
 		}
+		emit(ProgressEvent{
+			Phase:  "packages",
+			Label:  fmt.Sprintf("설치 패키지 %d개 인벤토리 수집 완료", len(report.Packages)),
+			Detail: fmt.Sprintf("설치 패키지 %d개 인벤토리 수집 완료", len(report.Packages)),
+		})
 	}
 
 	// [2단계 A] 능동적 전체 시스템 보안 패치 자동 스캔 (--scan)
 	if req.ScanAll {
-		emit(ProgressEvent{Phase: "scan", Label: "시스템 보안 패치 전체 자동 스캔 중"})
+		emit(ProgressEvent{Phase: "scan", Label: "시스템 보안 패치 전체 자동 스캔 중 (" + osInfo.PkgMgr + ")"})
 		scanned, err := e.Resolver.ScanSystem(ctx, osInfo, req.Online)
 		if err != nil {
 			return nil, fmt.Errorf("전체 보안 패치 스캔 실패: %w", err)
 		}
-		for _, r := range scanned {
+		for idx, r := range scanned {
 			report.Findings = append(report.Findings, findingFromAdvisory(r, req.TargetPackages, req.Online))
+			if idx < 25 {
+				emit(ProgressEvent{
+					Phase:      "scan",
+					Label:      fmt.Sprintf("보안 패치 스캔 결과 정리 중 (%d/%d)", idx+1, len(scanned)),
+					ItemID:     r.Advisory,
+					ItemTitle:  r.TitleShort,
+					ItemStatus: r.Status,
+					Completed:  idx + 1,
+					Total:      len(scanned),
+				})
+			}
 		}
+		emit(ProgressEvent{
+			Phase:  "scan",
+			Label:  fmt.Sprintf("전체 보안 패치 스캔 완료 (%d건 탐지)", len(scanned)),
+			Detail: fmt.Sprintf("미적용 보안 패치 %d건 탐지", len(scanned)),
+		})
 	}
 
 	// [2단계 B] 지정 OS 권고사항(OSS Number) 병렬 분석
@@ -186,12 +225,13 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 				r := e.Resolver.Resolve(ctx, oss, osInfo, req.Online, dmap)
 				results[i] = r
 				emit(ProgressEvent{
-					Phase:     "advisories",
-					Label:     fmt.Sprintf("보안 권고 %d건 분석 중 (%d/%d 완료)", total, i+1, total),
-					ItemID:    r.Advisory,
-					ItemTitle: r.TitleShort,
-					Completed: i + 1,
-					Total:     total,
+					Phase:      "advisories",
+					Label:      fmt.Sprintf("보안 권고 %d건 분석 중 (%d/%d 완료)", total, i+1, total),
+					ItemID:     r.Advisory,
+					ItemTitle:  r.TitleShort,
+					ItemStatus: r.Status,
+					Completed:  i + 1,
+					Total:      total,
 				})
 			}
 		} else {
@@ -224,12 +264,13 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 						curDone := doneCnt
 						mu.Unlock()
 						emit(ProgressEvent{
-							Phase:     "advisories",
-							Label:     fmt.Sprintf("보안 권고 %d건 병렬 분석 중 (%d/%d 완료)", total, curDone, total),
-							ItemID:    r.Advisory,
-							ItemTitle: r.TitleShort,
-							Completed: curDone,
-							Total:     total,
+							Phase:      "advisories",
+							Label:      fmt.Sprintf("보안 권고 %d건 병렬 분석 중 (%d/%d 완료)", total, curDone, total),
+							ItemID:     r.Advisory,
+							ItemTitle:  r.TitleShort,
+							ItemStatus: r.Status,
+							Completed:  curDone,
+							Total:      total,
 						})
 					}
 				}()
