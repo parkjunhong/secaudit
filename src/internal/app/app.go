@@ -73,6 +73,9 @@ type App struct {
 	hitMap        ui.HitMap
 	allPackages   []sysenv.PackageInfo
 	filteredPkgs  []sysenv.PackageInfo
+	x11Clip       *clipboard.X11Owner
+	blinkTicks    int
+	draggingSplit bool
 	asyncCh       chan asyncResultMsg
 	progressCh    chan audit.ProgressEvent
 	autoScanStart bool
@@ -123,6 +126,7 @@ func NewApp(opts Options) (*App, error) {
 		versionTitle:  opts.VersionTitle,
 		currentPath:   opts.InitialPath,
 		osInfo:        osInfo,
+		x11Clip:       clipboard.NewX11Owner(),
 		asyncCh:       make(chan asyncResultMsg, 8),
 		progressCh:    make(chan audit.ProgressEvent, 128),
 		autoScanStart: opts.AutoScanOnLaunch,
@@ -133,6 +137,7 @@ func NewApp(opts Options) (*App, error) {
 			OnlineMode:      opts.OnlineMode,
 			ActiveTab:       ui.TabFindings,
 			SplitRatio:      cfg.SplitRatio,
+			CursorBlinkOn:   true,
 			Now:             time.Now(),
 			Report:          opts.InitialReport,
 			ExportFormats:   exportFormats,
@@ -154,6 +159,9 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if a.ownsScreen {
 		defer a.screen.Fini()
+	}
+	if a.x11Clip != nil {
+		defer a.x11Clip.Close()
 	}
 	a.screen.EnableMouse()
 	a.screen.Clear()
@@ -201,8 +209,20 @@ func (a *App) Run(ctx context.Context) error {
 			return nil
 		case <-ticker.C:
 			a.state.Now = time.Now()
+			needDraw := false
 			if a.state.Busy {
 				a.state.SpinnerFrame++
+				needDraw = true
+			}
+			if a.hasActiveTextInput() {
+				a.blinkTicks++
+				if a.blinkTicks >= 3 {
+					a.blinkTicks = 0
+					a.state.CursorBlinkOn = !a.state.CursorBlinkOn
+					needDraw = true
+				}
+			}
+			if needDraw {
 				a.draw()
 			}
 		case pev := <-a.progressCh:
@@ -223,7 +243,31 @@ func (a *App) Run(ctx context.Context) error {
 
 func (a *App) draw() {
 	a.hitMap = ui.Render(a.screen, a.state)
+	if a.hitMap.CursorVisible {
+		a.screen.ShowCursor(a.hitMap.CursorX, a.hitMap.CursorY)
+	} else {
+		a.screen.HideCursor()
+	}
 	a.screen.Show()
+}
+
+func (a *App) hasActiveTextInput() bool {
+	if a.state.Modal == ui.ModalNote && a.state.NoteField >= 0 && a.state.NoteField <= 2 {
+		return true
+	}
+	if a.state.Modal != ui.ModalNone {
+		return false
+	}
+	if a.state.SearchActive {
+		return true
+	}
+	if a.state.ActiveTab == ui.TabNewAudit && (a.state.FormFocus == 0 || a.state.FormFocus == 1) {
+		return true
+	}
+	if a.state.ActiveTab == ui.TabExport && a.state.ExportField == 1 {
+		return true
+	}
+	return false
 }
 
 func (a *App) setToast(msg string, isErr bool) {
@@ -477,6 +521,19 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	btn := ev.Buttons()
 	scrollLines := a.cfgMgr.Get().MouseScrollLines
 
+	// 좌우 패널 경계선 드래그 진행 / 종료 처리
+	if a.draggingSplit {
+		if btn&tcell.Button1 != 0 && a.hitMap.SplitArea.W > 0 {
+			ratio := float64(mx-a.hitMap.SplitArea.X) / float64(a.hitMap.SplitArea.W)
+			a.setSplitRatio(ratio, false)
+			return
+		}
+		a.draggingSplit = false
+		a.state.DraggingSplit = false
+		a.saveSplitRatio()
+		return
+	}
+
 	if btn&tcell.WheelUp != 0 {
 		a.handleWheel(mx, my, -scrollLines)
 		return
@@ -486,6 +543,15 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 	if btn&tcell.Button1 == 0 {
+		return
+	}
+
+	// 경계선 클릭 시 드래그 시작 ([1] Findings, [2] Packages, [4] History & Diff)
+	if a.hitMap.SplitBorderX >= 0 &&
+		my >= a.hitMap.SplitArea.Y && my < a.hitMap.SplitArea.Y+a.hitMap.SplitArea.H &&
+		mx >= a.hitMap.SplitBorderX-1 && mx <= a.hitMap.SplitBorderX+1 {
+		a.draggingSplit = true
+		a.state.DraggingSplit = true
 		return
 	}
 
@@ -507,6 +573,54 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 				a.state.FindingScroll = 0
 				a.state.DetailScroll = 0
 				a.rebuildFilteredFindings()
+				return
+			}
+		}
+	}
+	if a.state.ActiveTab == ui.TabPackages {
+		for _, ir := range a.hitMap.PkgIndexRows {
+			if ir.Rect.Contains(mx, my) {
+				a.jumpToPackageIndex(ir.ID)
+				return
+			}
+		}
+	}
+	if a.state.ActiveTab == ui.TabNewAudit {
+		for _, nr := range a.hitMap.NewAuditRegions {
+			if nr.Rect.Contains(mx, my) {
+				a.state.FormFocus = nr.ID
+				a.state.CursorBlinkOn = true
+				switch nr.ID {
+				case 2:
+					a.state.OnlineMode = !a.state.OnlineMode
+				case 3:
+					a.submitNewAuditTarget(ctx)
+				case 4:
+					a.startAuditAsync(ctx, audit.Request{
+						ScanAll:    true,
+						Online:     a.state.OnlineMode,
+						MaxWorkers: a.cfgMgr.Get().MaxWorkers,
+					})
+				}
+				return
+			}
+		}
+	}
+	if a.state.ActiveTab == ui.TabExport {
+		for _, er := range a.hitMap.ExportRegions {
+			if er.Rect.Contains(mx, my) {
+				a.state.CursorBlinkOn = true
+				switch {
+				case er.ID >= 0 && er.ID < len(a.state.ExportFormats):
+					a.state.ExportField = 0
+					a.state.ExportFormatIdx = er.ID
+					a.refreshDefaultExportPath()
+				case er.ID == 100:
+					a.state.ExportField = 1
+				case er.ID == 101:
+					a.state.ExportField = 2
+					a.executeExport()
+				}
 				return
 			}
 		}
@@ -538,11 +652,11 @@ func (a *App) handleWheel(mx, my, delta int) {
 	if a.hitMap.RightPane.Contains(mx, my) {
 		switch a.state.ActiveTab {
 		case ui.TabFindings:
-			a.state.DetailScroll = maxInt(0, a.state.DetailScroll+delta)
+			a.state.DetailScroll = clampInt(a.state.DetailScroll+delta, 0, a.hitMap.MaxDetailScroll)
 		case ui.TabPackages:
-			a.state.PkgDetailScroll = maxInt(0, a.state.PkgDetailScroll+delta)
+			a.state.PkgDetailScroll = clampInt(a.state.PkgDetailScroll+delta, 0, a.hitMap.MaxPkgDetailScroll)
 		case ui.TabHistory:
-			a.state.DiffScroll = maxInt(0, a.state.DiffScroll+delta)
+			a.state.DiffScroll = clampInt(a.state.DiffScroll+delta, 0, a.hitMap.MaxDiffScroll)
 		}
 		return
 	}
@@ -596,9 +710,16 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 			a.state.SearchQuery = ""
 			a.rebuildFilteredFindings()
 			a.rebuildFilteredPackages()
+		} else if a.state.ActiveTab == ui.TabHistory && a.state.BaselineID != "" {
+			a.state.BaselineID = ""
+			a.setToast("Diff 기준(★ Old) 스냅샷 지정이 해제되었습니다.", false)
 		} else {
 			a.state.FocusRight = false
 		}
+	case input.ActionResizeLeft:
+		a.adjustSplitRatio(-0.03)
+	case input.ActionResizeRight:
+		a.adjustSplitRatio(0.03)
 	case input.ActionTab1:
 		a.switchTab(ui.TabFindings)
 	case input.ActionTab2:
@@ -646,7 +767,7 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 			a.openNoteModal()
 		}
 	case input.ActionCopy:
-		a.copyCurrentRemediation()
+		a.copyCurrentContext()
 	case input.ActionSave:
 		a.saveCurrentReportToHistory()
 	case input.ActionExport:
@@ -674,8 +795,14 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		a.handleTabEnter(ctx)
 	case input.ActionDiffBaseline:
 		if a.state.ActiveTab == ui.TabHistory && a.state.HistoryCursor < len(a.state.HistoryEntries) {
-			a.state.BaselineID = a.state.HistoryEntries[a.state.HistoryCursor].ReportID
-			a.setToast("Diff 기준(Old) 지정됨: "+a.state.BaselineID, false)
+			curID := a.state.HistoryEntries[a.state.HistoryCursor].ReportID
+			if a.state.BaselineID == curID {
+				a.state.BaselineID = ""
+				a.setToast("Diff 기준(★ Old) 스냅샷 지정이 해제되었습니다.", false)
+			} else {
+				a.state.BaselineID = curID
+				a.setToast("Diff 기준(★ Old) 지정됨: "+curID+" ([b] 재입력 시 해제)", false)
+			}
 		}
 	case input.ActionDiffCompare:
 		if a.state.ActiveTab == ui.TabHistory {
@@ -728,7 +855,7 @@ func (a *App) handleModalKey(ev *tcell.EventKey) bool {
 		if ev.Key() == tcell.KeyRune {
 			r, _ := input.NormalizeShortcutRune(ev.Rune())
 			if r == 'c' || r == 'C' || r == 'y' || r == 'Y' {
-				if method, err := clipboard.Copy(issuesURL); err == nil {
+				if method, err := clipboard.CopyWithBackends(issuesURL, a.x11Clip, a.screen.SetClipboard); err == nil {
 					a.setToast(fmt.Sprintf("Issues URL 복사 완료 (%s)", method), false)
 				}
 				a.state.Modal = ui.ModalNone
@@ -892,18 +1019,7 @@ func (a *App) handleNewAuditKey(ctx context.Context, ev *tcell.EventKey) bool {
 			a.state.OnlineMode = !a.state.OnlineMode
 			return true
 		case 3:
-			ids := advisory.ExtractIdentifiers(a.state.FormOSSInput)
-			pkgs := splitSimpleTokens(a.state.FormPkgInput)
-			if len(ids) == 0 && len(pkgs) == 0 {
-				a.setToast("권고번호/CVE 또는 패키지명을 1개 이상 입력해 주세요.", true)
-				return true
-			}
-			a.startAuditAsync(ctx, audit.Request{
-				TargetPackages: pkgs,
-				OSSNumbers:     ids,
-				Online:         a.state.OnlineMode,
-				MaxWorkers:     a.cfgMgr.Get().MaxWorkers,
-			})
+			a.submitNewAuditTarget(ctx)
 			return true
 		case 4:
 			a.startAuditAsync(ctx, audit.Request{
@@ -983,11 +1099,11 @@ func (a *App) handleMove(delta int) {
 	if a.state.FocusRight {
 		switch a.state.ActiveTab {
 		case ui.TabFindings:
-			a.state.DetailScroll = maxInt(0, a.state.DetailScroll+delta)
+			a.state.DetailScroll = clampInt(a.state.DetailScroll+delta, 0, a.hitMap.MaxDetailScroll)
 		case ui.TabPackages:
-			a.state.PkgDetailScroll = maxInt(0, a.state.PkgDetailScroll+delta)
+			a.state.PkgDetailScroll = clampInt(a.state.PkgDetailScroll+delta, 0, a.hitMap.MaxPkgDetailScroll)
 		case ui.TabHistory:
-			a.state.DiffScroll = maxInt(0, a.state.DiffScroll+delta)
+			a.state.DiffScroll = clampInt(a.state.DiffScroll+delta, 0, a.hitMap.MaxDiffScroll)
 		}
 		return
 	}
@@ -1008,7 +1124,7 @@ func (a *App) moveFindingCursor(delta int) {
 	}
 	a.state.FindingCursor = clampInt(a.state.FindingCursor+delta, 0, n-1)
 	a.state.DetailScroll = 0
-	vis := maxInt(1, a.hitMap.LeftPane.H-3)
+	vis := maxInt(1, a.hitMap.LeftPane.H-4)
 	if a.state.FindingCursor < a.state.FindingScroll {
 		a.state.FindingScroll = a.state.FindingCursor
 	} else if a.state.FindingCursor >= a.state.FindingScroll+vis {
@@ -1022,7 +1138,7 @@ func (a *App) movePkgCursor(delta int) {
 		return
 	}
 	a.state.PkgCursor = clampInt(a.state.PkgCursor+delta, 0, n-1)
-	vis := maxInt(1, a.hitMap.LeftPane.H-3)
+	vis := maxInt(1, a.hitMap.LeftPane.H-4)
 	if a.state.PkgCursor < a.state.PkgScroll {
 		a.state.PkgScroll = a.state.PkgCursor
 	} else if a.state.PkgCursor >= a.state.PkgScroll+vis {
@@ -1036,12 +1152,69 @@ func (a *App) moveHistoryCursor(delta int) {
 		return
 	}
 	a.state.HistoryCursor = clampInt(a.state.HistoryCursor+delta, 0, n-1)
-	vis := maxInt(1, a.hitMap.LeftPane.H-3)
+	vis := maxInt(1, a.hitMap.LeftPane.H-5)
 	if a.state.HistoryCursor < a.state.HistoryScroll {
 		a.state.HistoryScroll = a.state.HistoryCursor
 	} else if a.state.HistoryCursor >= a.state.HistoryScroll+vis {
 		a.state.HistoryScroll = a.state.HistoryCursor - vis + 1
 	}
+}
+
+func (a *App) jumpToPackageIndex(idx int) {
+	if idx < 0 || idx >= len(a.state.Packages) {
+		return
+	}
+	a.state.FocusRight = false
+	a.state.PkgCursor = idx
+	a.state.PkgScroll = idx
+	a.setToast(fmt.Sprintf("패키지 인덱스 이동: %s", a.state.Packages[idx].Name), false)
+}
+
+func (a *App) submitNewAuditTarget(ctx context.Context) {
+	ids := advisory.ExtractIdentifiers(a.state.FormOSSInput)
+	pkgs := splitSimpleTokens(a.state.FormPkgInput)
+	if len(ids) == 0 && len(pkgs) == 0 {
+		a.setToast("권고번호/CVE 또는 패키지명을 1개 이상 입력해 주세요.", true)
+		return
+	}
+	a.startAuditAsync(ctx, audit.Request{
+		TargetPackages: pkgs,
+		OSSNumbers:     ids,
+		Online:         a.state.OnlineMode,
+		MaxWorkers:     a.cfgMgr.Get().MaxWorkers,
+	})
+}
+
+func (a *App) adjustSplitRatio(delta float64) {
+	if a.state.ActiveTab != ui.TabFindings && a.state.ActiveTab != ui.TabPackages && a.state.ActiveTab != ui.TabHistory {
+		return
+	}
+	a.setSplitRatio(a.state.SplitRatio+delta, true)
+}
+
+func (a *App) setSplitRatio(ratio float64, save bool) {
+	if ratio < config.MinSplitRatio {
+		ratio = config.MinSplitRatio
+	}
+	if ratio > config.MaxSplitRatio {
+		ratio = config.MaxSplitRatio
+	}
+	a.state.SplitRatio = ratio
+	if save {
+		a.saveSplitRatio()
+	}
+}
+
+func (a *App) saveSplitRatio() {
+	ratio := a.state.SplitRatio
+	a.cfgMgr.Update(func(c *config.Config) {
+		c.SplitRatio = ratio
+	})
+	if err := a.cfgMgr.Save(); err != nil {
+		a.setToast(fmt.Sprintf("패널 폭 비율: %d%% (설정 저장 실패: %v)", int(ratio*100+0.5), err), true)
+		return
+	}
+	a.setToast(fmt.Sprintf("패널 폭 비율 조정됨: 좌측 %d%% / 우측 %d%%", int(ratio*100+0.5), 100-int(ratio*100+0.5)), false)
 }
 
 func (a *App) handleTabEnter(ctx context.Context) {
@@ -1150,21 +1323,58 @@ func (a *App) saveNoteModal() {
 	a.state.Modal = ui.ModalNone
 }
 
-func (a *App) copyCurrentRemediation() {
-	if a.state.ActiveTab != ui.TabFindings || a.state.Report == nil || a.state.FindingCursor >= len(a.state.FilteredIndices) {
+func (a *App) copyCurrentContext() {
+	var text, label string
+	switch a.state.ActiveTab {
+	case ui.TabFindings:
+		if a.state.Report == nil || len(a.state.FilteredIndices) == 0 || a.state.FindingCursor >= len(a.state.FilteredIndices) {
+			a.setToast("복사할 취약점 항목이 없습니다.", true)
+			return
+		}
+		f := a.state.Report.Findings[a.state.FilteredIndices[a.state.FindingCursor]]
+		if f.Remediation != "" {
+			text = f.Remediation
+			label = "조치명령"
+		} else {
+			text = fmt.Sprintf("[%s] %s (%s)", f.Advisory, f.TitleFull, f.StatusText)
+			label = "취약점요약"
+		}
+	case ui.TabPackages:
+		if a.state.FocusRight && a.state.PkgChangelog != "" {
+			text = a.state.PkgChangelog
+			label = "체인지로그"
+		} else if a.state.PkgCursor >= 0 && a.state.PkgCursor < len(a.state.Packages) {
+			p := a.state.Packages[a.state.PkgCursor]
+			text = fmt.Sprintf("%s %s", p.Name, p.Version)
+			label = "패키지정보"
+		} else {
+			a.setToast("복사할 패키지 항목이 없습니다.", true)
+			return
+		}
+	case ui.TabHistory:
+		if a.state.DiffResult != nil {
+			text = report.FormatDiffText(*a.state.DiffResult)
+			label = "Diff보고서"
+		} else if a.state.HistoryCursor >= 0 && a.state.HistoryCursor < len(a.state.HistoryEntries) {
+			e := a.state.HistoryEntries[a.state.HistoryCursor]
+			text = fmt.Sprintf("%s (%s, %s, %d/%d)", e.ReportID, e.Hostname, e.ScanType, e.Total, e.ActionRequired)
+			label = "이력요약"
+		} else {
+			a.setToast("복사할 이력 또는 Diff 결과가 없습니다.", true)
+			return
+		}
+	default:
+		a.setToast("현재 탭에서는 [c] 복사를 지원하지 않습니다 ([1]/[2]/[4] 탭에서 사용).", true)
 		return
 	}
-	f := a.state.Report.Findings[a.state.FilteredIndices[a.state.FindingCursor]]
-	text := f.Remediation
-	if text == "" {
-		text = fmt.Sprintf("[%s] %s (%s)", f.Advisory, f.TitleFull, f.StatusText)
-	}
-	method, err := clipboard.Copy(text)
+
+	method, err := clipboard.CopyWithBackends(text, a.x11Clip, a.screen.SetClipboard)
 	if err != nil {
-		a.setToast("복사 실패: "+err.Error(), true)
+		a.setToast("클립보드 복사 실패: "+err.Error(), true)
 		return
 	}
-	a.setToast(fmt.Sprintf("클립보드 복사 완료 (%s): %s", method, ui.TruncateDisplay(text, 48, "…")), false)
+	preview := ui.TruncateDisplay(ui.SanitizeText(text), 44, "…")
+	a.setToast(fmt.Sprintf("%s 복사 완료 (%s): %s", label, method, preview), false)
 }
 
 func (a *App) saveCurrentReportToHistory() {

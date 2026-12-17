@@ -4,6 +4,7 @@ go 1.24.0
 
 require (
 	github.com/gdamore/tcell/v2 v2.13.10
+	github.com/jezek/xgb v1.3.1
 	github.com/rivo/uniseg v0.4.7
 )
 

@@ -37,6 +37,8 @@ const (
 	ActionMoveDown
 	ActionMoveLeft
 	ActionMoveRight
+	ActionResizeLeft
+	ActionResizeRight
 	ActionPageUp
 	ActionPageDown
 	ActionHome
@@ -145,6 +147,7 @@ func TranslateKey(ev *tcell.EventKey) KeyEventResult {
 		return KeyEventResult{Action: ActionInterrupt}
 	}
 	hasShift := (ev.Modifiers() & tcell.ModShift) != 0
+	hasCtrl := (ev.Modifiers() & tcell.ModCtrl) != 0
 
 	switch ev.Key() {
 	case tcell.KeyEscape:
@@ -163,8 +166,14 @@ func TranslateKey(ev *tcell.EventKey) KeyEventResult {
 	case tcell.KeyDown:
 		return KeyEventResult{Action: ActionMoveDown}
 	case tcell.KeyLeft:
+		if hasShift || hasCtrl {
+			return KeyEventResult{Action: ActionResizeLeft}
+		}
 		return KeyEventResult{Action: ActionMoveLeft}
 	case tcell.KeyRight:
+		if hasShift || hasCtrl {
+			return KeyEventResult{Action: ActionResizeRight}
+		}
 		return KeyEventResult{Action: ActionMoveRight}
 	case tcell.KeyPgUp:
 		return KeyEventResult{Action: ActionPageUp}
@@ -208,6 +217,10 @@ func translateRune(r rune) KeyEventResult {
 		res.Action = ActionTab4
 	case '5':
 		res.Action = ActionTab5
+	case '[':
+		res.Action = ActionResizeLeft
+	case ']':
+		res.Action = ActionResizeRight
 	case 'q', 'Q':
 		res.Action = ActionQuit
 	case 'j', 'J':
