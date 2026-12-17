@@ -1,6 +1,6 @@
 // =======================================
 // @author : parkjunhong77@gmail.com
-// @title : 한글 2벌식 단축키 정규화 및 키 라우팅 단위 테스트
+// @title : 비영문 키보드 단축키 정규화 및 키 라우팅 단위 테스트
 // @license : Apache License 2.0
 // @since : 2026-12-17
 // @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher, Arch Linux, Alpine Linux
@@ -27,9 +27,17 @@ func TestTranslateKey_Korean2Set(t *testing.T) {
 	if got := TranslateKey(evE); got.Action != ActionExport {
 		t.Errorf("'ㄷ' -> Action = %v, want ActionExport", got.Action)
 	}
+	// 완성형 한글 음절('가' = ㄱ(r) + ㅏ(k))은 차단하지 않고 2벌식 키 시퀀스로 분해되어야 함
 	evSyllable := tcell.NewEventKey(tcell.KeyRune, '가', tcell.ModNone)
-	if got := TranslateKey(evSyllable); got.Action != ActionNone || got.Hint == "" {
-		t.Errorf("completed Hangul syllable should be blocked with hint, got %+v", got)
+	seq := TranslateKeys(evSyllable)
+	if len(seq) != 2 || seq[0].Action != ActionRescan || seq[1].Action != ActionMoveUp {
+		t.Errorf("'가' -> seq = %+v, want [ActionRescan, ActionMoveUp]", seq)
+	}
+	// 겹모음('ㅘ' = ㅗ(h) + ㅏ(k)) 분해 확인
+	evCompound := tcell.NewEventKey(tcell.KeyRune, 'ㅘ', tcell.ModNone)
+	cseq := TranslateKeys(evCompound)
+	if len(cseq) != 2 || cseq[0].Action != ActionHelp || cseq[1].Action != ActionMoveUp {
+		t.Errorf("'ㅘ' -> seq = %+v, want [ActionHelp, ActionMoveUp]", cseq)
 	}
 	if got := TranslateKey(tcell.NewEventKey(tcell.KeyLeft, 0, tcell.ModShift)); got.Action != ActionResizeLeft {
 		t.Errorf("Shift+Left -> %v, want ActionResizeLeft", got.Action)
@@ -39,5 +47,52 @@ func TestTranslateKey_Korean2Set(t *testing.T) {
 	}
 	if got := TranslateKey(tcell.NewEventKey(tcell.KeyRune, '[', tcell.ModNone)); got.Action != ActionResizeLeft {
 		t.Errorf("'[' -> %v, want ActionResizeLeft", got.Action)
+	}
+}
+
+func TestTranslateKey_NonLatinLayoutsAndCtrl(t *testing.T) {
+	cases := []struct {
+		name string
+		r    rune
+		want Action
+	}{
+		{"Fullwidth 3", '３', ActionTab3},
+		{"Fullwidth Q", 'Ｑ', ActionQuit},
+		{"Fullwidth slash", '／', ActionSearch},
+		{"CJK left bracket", '「', ActionResizeLeft},
+		{"CJK right bracket", '」', ActionResizeRight},
+		{"Russian й -> q", 'й', ActionQuit},
+		{"Russian а -> f", 'а', ActionFilterCycle},
+		{"Russian о -> j", 'о', ActionMoveDown},
+		{"Russian л -> k", 'л', ActionMoveUp},
+		{"Greek ε -> e", 'ε', ActionExport},
+		{"Greek ψ -> c", 'ψ', ActionCopy},
+		{"Hebrew ד -> s", 'ד', ActionSave},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := TranslateKey(tcell.NewEventKey(tcell.KeyRune, tc.r, tcell.ModNone))
+			if got.Action != tc.want {
+				t.Errorf("%s (%q) -> %v, want %v", tc.name, tc.r, got.Action, tc.want)
+			}
+		})
+	}
+
+	// 비영문 레이아웃에서 Ctrl+O 및 Ctrl+C 판별 검증
+	if !IsCtrlO(tcell.NewEventKey(tcell.KeyCtrlO, 0, tcell.ModCtrl)) {
+		t.Error("expected KeyCtrlO to match IsCtrlO")
+	}
+	if !IsCtrlO(tcell.NewEventKey(tcell.KeyRune, 'ㅐ', tcell.ModCtrl)) {
+		t.Error("expected Ctrl+'ㅐ' (Korean o) to match IsCtrlO")
+	}
+	if !IsCtrlO(tcell.NewEventKey(tcell.KeyRune, 'щ', tcell.ModCtrl)) {
+		t.Error("expected Ctrl+'щ' (Russian o) to match IsCtrlO")
+	}
+	if !IsCtrlC(tcell.NewEventKey(tcell.KeyRune, 'ㅊ', tcell.ModCtrl)) {
+		t.Error("expected Ctrl+'ㅊ' (Korean c) to match IsCtrlC")
+	}
+	// Ctrl+O가 일반 정렬(ActionSortCycle)로 오인되지 않아야 함
+	if got := TranslateKey(tcell.NewEventKey(tcell.KeyRune, 'ㅐ', tcell.ModCtrl)); got.Action != ActionNone {
+		t.Errorf("Ctrl+'ㅐ' in TranslateKey should be ActionNone, got %v", got.Action)
 	}
 }

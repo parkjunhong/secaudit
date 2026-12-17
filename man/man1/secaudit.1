@@ -1,4 +1,4 @@
-.TH SECAUDIT 1 "2026-12-17" "secaudit dev" "User Commands"
+.TH SECAUDIT 1 "2026-12-18" "secaudit dev" "User Commands"
 .SH NAME
 secaudit \- OS 패키지·보안 권고(USN/DSA/RHSA 등) 패치 감사 및 Interactive TUI 보안 점검 도구
 .SH SYNOPSIS
@@ -90,6 +90,9 @@ Headless 점검 결과를 로컬 이력 저장소에 SHA-256 무결성과 함께
 .TP
 .I ~/.local/share/secaudit/history/
 로컬 감사 이력 스냅샷(.json) 및 index.json 저장 디렉토리.
+.TP
+.I ~/.local/share/secaudit/export/
+[5] Export 기본 보고서 저장 디렉토리.
 .SH SEE ALSO
 .BR secaudit.conf (5)
 .SH AUTHOR
