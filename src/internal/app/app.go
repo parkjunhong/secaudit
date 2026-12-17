@@ -13,6 +13,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -32,9 +33,12 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.17.1"
+const FileVersion = "2026.12.18.2"
 
-const issuesURL = "https://github.com/parkjunhong/secaudit/issues"
+const (
+	issuesURL            = "https://github.com/parkjunhong/secaudit/issues"
+	doubleClickThreshold = 450 * time.Millisecond
+)
 
 // Options는 TUI 애플리케이션 초기화 옵션입니다.
 type Options struct {
@@ -62,24 +66,31 @@ type asyncResultMsg struct {
 
 // App은 secaudit TUI 워크벤치의 런타임 상태와 이벤트 루프를 보유합니다.
 type App struct {
-	screen        tcell.Screen
-	ownsScreen    bool
-	engine        *audit.Engine
-	cfgMgr        *config.Manager
-	histStore     *history.Store
-	versionTitle  string
-	currentPath   string
-	osInfo        sysenv.OSInfo
-	state         ui.RenderState
-	hitMap        ui.HitMap
-	allPackages   []sysenv.PackageInfo
-	filteredPkgs  []sysenv.PackageInfo
-	x11Clip       *clipboard.X11Owner
-	blinkTicks    int
-	draggingSplit bool
-	asyncCh       chan asyncResultMsg
-	progressCh    chan audit.ProgressEvent
-	autoScanStart bool
+	screen               tcell.Screen
+	ownsScreen           bool
+	engine               *audit.Engine
+	cfgMgr               *config.Manager
+	histStore            *history.Store
+	versionTitle         string
+	currentPath          string
+	osInfo               sysenv.OSInfo
+	state                ui.RenderState
+	hitMap               ui.HitMap
+	allPackages          []sysenv.PackageInfo
+	filteredPkgs         []sysenv.PackageInfo
+	x11Clip              *clipboard.X11Owner
+	blinkTicks           int
+	draggingSplit        bool
+	exportPathCustom     bool
+	lastHistoryClickID   int
+	lastHistoryClickAt   time.Time
+	historyClickReleased bool
+	lastFBClickID        int
+	lastFBClickAt        time.Time
+	fbClickReleased      bool
+	asyncCh              chan asyncResultMsg
+	progressCh           chan audit.ProgressEvent
+	autoScanStart        bool
 }
 
 // NewApp은 주어진 옵션으로 TUI App 인스턴스를 생성합니다.
@@ -119,18 +130,22 @@ func NewApp(opts Options) (*App, error) {
 
 	osInfo := sysenv.DetectOS(context.Background(), eng.Runner)
 	a := &App{
-		screen:        screen,
-		ownsScreen:    owns,
-		engine:        eng,
-		cfgMgr:        cfgMgr,
-		histStore:     histStore,
-		versionTitle:  opts.VersionTitle,
-		currentPath:   opts.InitialPath,
-		osInfo:        osInfo,
-		x11Clip:       clipboard.NewX11Owner(),
-		asyncCh:       make(chan asyncResultMsg, 8),
-		progressCh:    make(chan audit.ProgressEvent, 128),
-		autoScanStart: opts.AutoScanOnLaunch,
+		screen:               screen,
+		ownsScreen:           owns,
+		engine:               eng,
+		cfgMgr:               cfgMgr,
+		histStore:            histStore,
+		versionTitle:         opts.VersionTitle,
+		currentPath:          opts.InitialPath,
+		osInfo:               osInfo,
+		x11Clip:              clipboard.NewX11Owner(),
+		lastHistoryClickID:   -1,
+		historyClickReleased: true,
+		lastFBClickID:        -1,
+		fbClickReleased:      true,
+		asyncCh:              make(chan asyncResultMsg, 8),
+		progressCh:           make(chan audit.ProgressEvent, 128),
+		autoScanStart:        opts.AutoScanOnLaunch,
 		state: ui.RenderState{
 			Theme:           ui.ResolveTheme(cfg.Theme),
 			VersionTitle:    opts.VersionTitle,
@@ -516,12 +531,22 @@ func (a *App) handleEvent(ctx context.Context, ev tcell.Event) bool {
 }
 
 func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
-	if a.state.Modal != ui.ModalNone {
-		return
-	}
 	mx, my := ev.Position()
 	btn := ev.Buttons()
 	scrollLines := a.cfgMgr.Get().MouseScrollLines
+
+	if btn&tcell.Button1 == 0 {
+		a.historyClickReleased = true
+		a.fbClickReleased = true
+	}
+
+	if a.state.Modal == ui.ModalFileBrowser {
+		a.handleFileBrowserMouse(ev, scrollLines)
+		return
+	}
+	if a.state.Modal != ui.ModalNone {
+		return
+	}
 
 	// 좌우 패널 경계선 드래그 진행 / 종료 처리
 	if a.draggingSplit {
@@ -588,10 +613,25 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		}
 	}
 	if a.state.ActiveTab == ui.TabNewAudit {
+		for _, ti := range a.hitMap.NewAuditTextInputs {
+			if ti.Rect.Contains(mx, my) {
+				a.state.FormFocus = ti.ID
+				a.state.CursorBlinkOn = true
+				a.blinkTicks = 0
+				clickRelX := mx - ti.TextStartX
+				if ti.ID == 0 {
+					a.state.FormOSSCursor = ui.CursorIndexFromClickX(a.state.FormOSSInput, ti.ViewStartRune, clickRelX)
+				} else if ti.ID == 1 {
+					a.state.FormPkgCursor = ui.CursorIndexFromClickX(a.state.FormPkgInput, ti.ViewStartRune, clickRelX)
+				}
+				return
+			}
+		}
 		for _, nr := range a.hitMap.NewAuditRegions {
 			if nr.Rect.Contains(mx, my) {
 				a.state.FormFocus = nr.ID
 				a.state.CursorBlinkOn = true
+				a.blinkTicks = 0
 				switch nr.ID {
 				case 2:
 					a.state.OnlineMode = !a.state.OnlineMode
@@ -609,19 +649,29 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		}
 	}
 	if a.state.ActiveTab == ui.TabExport {
+		if ti := a.hitMap.ExportTextInput; ti != nil && ti.Rect.Contains(mx, my) {
+			a.state.ExportField = 1
+			a.state.CursorBlinkOn = true
+			a.blinkTicks = 0
+			a.state.ExportPathCursor = ui.CursorIndexFromClickX(a.state.ExportPath, ti.ViewStartRune, mx-ti.TextStartX)
+			return
+		}
 		for _, er := range a.hitMap.ExportRegions {
 			if er.Rect.Contains(mx, my) {
 				a.state.CursorBlinkOn = true
+				a.blinkTicks = 0
 				switch {
 				case er.ID >= 0 && er.ID < len(a.state.ExportFormats):
 					a.state.ExportField = 0
 					a.state.ExportFormatIdx = er.ID
-					a.refreshDefaultExportPath()
+					a.onExportFormatChanged()
 				case er.ID == 100:
 					a.state.ExportField = 1
 				case er.ID == 101:
 					a.state.ExportField = 2
 					a.executeExport()
+				case er.ID == 102:
+					a.openFileBrowser()
 				}
 				return
 			}
@@ -638,7 +688,22 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 				a.state.PkgCursor = rr.ID
 				a.loadSelectedPkgChangelog(ctx)
 			case ui.TabHistory:
+				now := ev.When()
+				if now.IsZero() {
+					now = time.Now()
+				}
+				isDouble := a.historyClickReleased && a.lastHistoryClickID == rr.ID && now.Sub(a.lastHistoryClickAt) <= doubleClickThreshold
 				a.state.HistoryCursor = rr.ID
+				if isDouble {
+					a.lastHistoryClickID = -1
+					a.lastHistoryClickAt = time.Time{}
+					a.historyClickReleased = false
+					a.openSelectedHistorySnapshot()
+				} else {
+					a.lastHistoryClickID = rr.ID
+					a.lastHistoryClickAt = now
+					a.historyClickReleased = false
+				}
 			}
 			return
 		}
@@ -696,13 +761,29 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		return false
 	}
 
-	kr := input.TranslateKey(ev)
-	if kr.Hint != "" {
-		a.setToast(kr.Hint, true)
-		return false
+	results := input.TranslateKeys(ev)
+	for _, kr := range results {
+		if kr.Hint != "" {
+			a.setToast(kr.Hint, true)
+			return false
+		}
+		if a.state.Modal != ui.ModalNone {
+			if kr.NormalizedRune != 0 {
+				if a.handleModalKey(tcell.NewEventKey(tcell.KeyRune, kr.NormalizedRune, tcell.ModNone)) {
+					return true
+				}
+			}
+			continue
+		}
+		if a.dispatchAction(ctx, kr.Action) {
+			return true
+		}
 	}
+	return false
+}
 
-	switch kr.Action {
+func (a *App) dispatchAction(ctx context.Context, act input.Action) bool {
+	switch act {
 	case input.ActionInterrupt:
 		return true
 	case input.ActionQuit:
@@ -835,9 +916,10 @@ func (a *App) handleModalKey(ev *tcell.EventKey) bool {
 			return false
 		}
 		if ev.Key() == tcell.KeyRune {
-			r, _ := input.NormalizeShortcutRune(ev.Rune())
-			if r == 'y' || r == 'Y' || r == 'q' || r == 'Q' {
-				return true
+			for _, r := range input.NormalizeShortcutRunes(ev.Rune()) {
+				if r == 'y' || r == 'Y' || r == 'q' || r == 'Q' {
+					return true
+				}
 			}
 			a.state.Modal = ui.ModalNone
 		}
@@ -846,6 +928,15 @@ func (a *App) handleModalKey(ev *tcell.EventKey) bool {
 	case ui.ModalHelp:
 		if ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyEnter {
 			a.state.Modal = ui.ModalNone
+			return false
+		}
+		if ev.Key() == tcell.KeyRune {
+			for _, r := range input.NormalizeShortcutRunes(ev.Rune()) {
+				if r == 'q' || r == 'Q' || r == 'h' || r == 'H' || r == '?' {
+					a.state.Modal = ui.ModalNone
+					return false
+				}
+			}
 		}
 		return false
 
@@ -855,12 +946,18 @@ func (a *App) handleModalKey(ev *tcell.EventKey) bool {
 			return false
 		}
 		if ev.Key() == tcell.KeyRune {
-			r, _ := input.NormalizeShortcutRune(ev.Rune())
-			if r == 'c' || r == 'C' || r == 'y' || r == 'Y' {
-				if method, err := clipboard.CopyWithBackends(issuesURL, a.x11Clip, a.screen.SetClipboard); err == nil {
-					a.setToast(fmt.Sprintf("Issues URL 복사 완료 (%s)", method), false)
+			for _, r := range input.NormalizeShortcutRunes(ev.Rune()) {
+				if r == 'c' || r == 'C' || r == 'y' || r == 'Y' {
+					if method, err := clipboard.CopyWithBackends(issuesURL, a.x11Clip, a.screen.SetClipboard); err == nil {
+						a.setToast(fmt.Sprintf("Issues URL 복사 완료 (%s)", method), false)
+					}
+					a.state.Modal = ui.ModalNone
+					return false
 				}
-				a.state.Modal = ui.ModalNone
+				if r == 'q' || r == 'Q' {
+					a.state.Modal = ui.ModalNone
+					return false
+				}
 			}
 		}
 		return false
@@ -888,8 +985,21 @@ func (a *App) handleModalKey(ev *tcell.EventKey) bool {
 			}
 			a.state.Modal = ui.ModalNone
 		case tcell.KeyRune:
-			if ev.Rune() == ' ' {
-				a.adjustSetting(1)
+			for _, r := range input.NormalizeShortcutRunes(ev.Rune()) {
+				switch r {
+				case ' ':
+					a.adjustSetting(1)
+				case 'j', 'J':
+					a.state.SettingsField = (a.state.SettingsField + 1) % 5
+				case 'k', 'K':
+					a.state.SettingsField = (a.state.SettingsField + 4) % 5
+				case 'h', 'H':
+					a.adjustSetting(-1)
+				case 'l', 'L':
+					a.adjustSetting(1)
+				case 'q', 'Q':
+					a.state.Modal = ui.ModalNone
+				}
 			}
 		}
 		return false
@@ -915,7 +1025,7 @@ func (a *App) handleModalKey(ev *tcell.EventKey) bool {
 			}
 		case tcell.KeyRune:
 			r := ev.Rune()
-			if a.state.NoteField == 3 && r == ' ' {
+			if a.state.NoteField == 3 && (r == ' ' || r == '\u3000') {
 				a.state.WaiverEnabled = !a.state.WaiverEnabled
 				return false
 			}
@@ -928,6 +1038,10 @@ func (a *App) handleModalKey(ev *tcell.EventKey) bool {
 				a.state.WaiverUntil += string(r)
 			}
 		}
+		return false
+
+	case ui.ModalFileBrowser:
+		a.handleFileBrowserKey(ev)
 		return false
 	}
 	return false
@@ -985,15 +1099,32 @@ func (a *App) handleSearchKey(ev *tcell.EventKey) {
 }
 
 func (a *App) handleNewAuditKey(ctx context.Context, ev *tcell.EventKey) bool {
+	if a.state.FormFocus == 0 || a.state.FormFocus == 1 {
+		if a.state.FormFocus == 0 {
+			if a.handleSingleLineEditKey(ev, &a.state.FormOSSInput, &a.state.FormOSSCursor) {
+				a.state.FormExtractedID = advisory.ExtractIdentifiers(a.state.FormOSSInput)
+				return true
+			}
+		} else {
+			if a.handleSingleLineEditKey(ev, &a.state.FormPkgInput, &a.state.FormPkgCursor) {
+				return true
+			}
+		}
+	}
+
 	switch ev.Key() {
 	case tcell.KeyEscape:
 		a.switchTab(ui.TabFindings)
 		return true
 	case tcell.KeyTab, tcell.KeyDown:
 		a.state.FormFocus = (a.state.FormFocus + 1) % 5
+		a.state.CursorBlinkOn = true
+		a.blinkTicks = 0
 		return true
 	case tcell.KeyBacktab, tcell.KeyUp:
 		a.state.FormFocus = (a.state.FormFocus + 4) % 5
+		a.state.CursorBlinkOn = true
+		a.blinkTicks = 0
 		return true
 	case tcell.KeyLeft:
 		if a.state.FormFocus == 4 {
@@ -1003,16 +1134,6 @@ func (a *App) handleNewAuditKey(ctx context.Context, ev *tcell.EventKey) bool {
 	case tcell.KeyRight:
 		if a.state.FormFocus == 3 {
 			a.state.FormFocus = 4
-			return true
-		}
-	case tcell.KeyBackspace, tcell.KeyBackspace2:
-		if a.state.FormFocus == 0 {
-			a.state.FormOSSInput = trimLastRune(a.state.FormOSSInput)
-			a.state.FormExtractedID = advisory.ExtractIdentifiers(a.state.FormOSSInput)
-			return true
-		}
-		if a.state.FormFocus == 1 {
-			a.state.FormPkgInput = trimLastRune(a.state.FormPkgInput)
 			return true
 		}
 	case tcell.KeyEnter:
@@ -1032,20 +1153,13 @@ func (a *App) handleNewAuditKey(ctx context.Context, ev *tcell.EventKey) bool {
 			return true
 		default:
 			a.state.FormFocus = (a.state.FormFocus + 1) % 5
+			a.state.CursorBlinkOn = true
+			a.blinkTicks = 0
 			return true
 		}
 	case tcell.KeyRune:
 		r := ev.Rune()
-		if a.state.FormFocus == 0 {
-			a.state.FormOSSInput += string(r)
-			a.state.FormExtractedID = advisory.ExtractIdentifiers(a.state.FormOSSInput)
-			return true
-		}
-		if a.state.FormFocus == 1 {
-			a.state.FormPkgInput += string(r)
-			return true
-		}
-		if a.state.FormFocus == 2 && r == ' ' {
+		if a.state.FormFocus == 2 && (r == ' ' || r == '\u3000') {
 			a.state.OnlineMode = !a.state.OnlineMode
 			return true
 		}
@@ -1054,31 +1168,45 @@ func (a *App) handleNewAuditKey(ctx context.Context, ev *tcell.EventKey) bool {
 }
 
 func (a *App) handleExportKey(ev *tcell.EventKey) bool {
+	if input.IsCtrlO(ev) {
+		a.openFileBrowser()
+		return true
+	}
+
+	if a.state.ExportField == 1 {
+		before := a.state.ExportPath
+		if a.handleSingleLineEditKey(ev, &a.state.ExportPath, &a.state.ExportPathCursor) {
+			if a.state.ExportPath != before {
+				a.exportPathCustom = true
+			}
+			return true
+		}
+	}
+
 	switch ev.Key() {
 	case tcell.KeyEscape:
 		a.switchTab(ui.TabFindings)
 		return true
 	case tcell.KeyTab, tcell.KeyDown:
 		a.state.ExportField = (a.state.ExportField + 1) % 3
+		a.state.CursorBlinkOn = true
+		a.blinkTicks = 0
 		return true
 	case tcell.KeyBacktab, tcell.KeyUp:
 		a.state.ExportField = (a.state.ExportField + 2) % 3
+		a.state.CursorBlinkOn = true
+		a.blinkTicks = 0
 		return true
 	case tcell.KeyLeft:
 		if a.state.ExportField == 0 {
 			a.state.ExportFormatIdx = (a.state.ExportFormatIdx + len(a.state.ExportFormats) - 1) % len(a.state.ExportFormats)
-			a.refreshDefaultExportPath()
+			a.onExportFormatChanged()
 			return true
 		}
 	case tcell.KeyRight:
 		if a.state.ExportField == 0 {
 			a.state.ExportFormatIdx = (a.state.ExportFormatIdx + 1) % len(a.state.ExportFormats)
-			a.refreshDefaultExportPath()
-			return true
-		}
-	case tcell.KeyBackspace, tcell.KeyBackspace2:
-		if a.state.ExportField == 1 {
-			a.state.ExportPath = trimLastRune(a.state.ExportPath)
+			a.onExportFormatChanged()
 			return true
 		}
 	case tcell.KeyEnter:
@@ -1087,12 +1215,84 @@ func (a *App) handleExportKey(ev *tcell.EventKey) bool {
 			return true
 		}
 		a.state.ExportField = (a.state.ExportField + 1) % 3
+		a.state.CursorBlinkOn = true
+		a.blinkTicks = 0
+		return true
+	}
+	return false
+}
+
+func (a *App) handleSingleLineEditKey(ev *tcell.EventKey, text *string, cursor *int) bool {
+	if ev == nil || text == nil || cursor == nil {
+		return false
+	}
+	*cursor = ui.ClampCursor(*text, *cursor)
+	hasCtrl := (ev.Modifiers() & tcell.ModCtrl) != 0
+
+	if input.IsCtrlKey(ev, 'a') {
+		*cursor = 0
+		a.state.CursorBlinkOn = true
+		a.blinkTicks = 0
+		return true
+	}
+	if input.IsCtrlKey(ev, 'e') {
+		*cursor = len([]rune(*text))
+		a.state.CursorBlinkOn = true
+		a.blinkTicks = 0
+		return true
+	}
+
+	switch ev.Key() {
+	case tcell.KeyLeft:
+		if hasCtrl {
+			*cursor = ui.MoveCursorWordLeft(*text, *cursor)
+		} else if *cursor > 0 {
+			*cursor--
+		}
+		a.state.CursorBlinkOn = true
+		a.blinkTicks = 0
+		return true
+	case tcell.KeyRight:
+		if hasCtrl {
+			*cursor = ui.MoveCursorWordRight(*text, *cursor)
+		} else {
+			*cursor = ui.ClampCursor(*text, *cursor+1)
+		}
+		a.state.CursorBlinkOn = true
+		a.blinkTicks = 0
+		return true
+	case tcell.KeyHome:
+		*cursor = 0
+		a.state.CursorBlinkOn = true
+		a.blinkTicks = 0
+		return true
+	case tcell.KeyEnd:
+		*cursor = len([]rune(*text))
+		a.state.CursorBlinkOn = true
+		a.blinkTicks = 0
+		return true
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		*text, *cursor = ui.BackspaceAt(*text, *cursor)
+		a.state.CursorBlinkOn = true
+		a.blinkTicks = 0
+		return true
+	case tcell.KeyDelete:
+		*text, *cursor = ui.DeleteAt(*text, *cursor)
+		a.state.CursorBlinkOn = true
+		a.blinkTicks = 0
 		return true
 	case tcell.KeyRune:
-		if a.state.ExportField == 1 {
-			a.state.ExportPath += string(ev.Rune())
-			return true
+		if hasCtrl {
+			return false
 		}
+		r := ev.Rune()
+		if r == 0 {
+			return false
+		}
+		*text, *cursor = ui.InsertRuneAt(*text, *cursor, r)
+		a.state.CursorBlinkOn = true
+		a.blinkTicks = 0
+		return true
 	}
 	return false
 }
@@ -1224,28 +1424,33 @@ func (a *App) handleTabEnter(ctx context.Context) {
 	case ui.TabPackages:
 		a.loadSelectedPkgChangelog(ctx)
 	case ui.TabHistory:
-		if a.state.HistoryCursor < len(a.state.HistoryEntries) {
-			ent := a.state.HistoryEntries[a.state.HistoryCursor]
-			rep, p, err := a.histStore.Load(ent.ReportID)
-			if err != nil {
-				a.setToast("보고서 로드 실패: "+err.Error(), true)
-				return
-			}
-			a.state.Report = rep
-			a.currentPath = p
-			a.state.ActiveTab = ui.TabFindings
-			a.state.FindingCursor = 0
-			a.state.FindingScroll = 0
-			a.state.DetailScroll = 0
-			a.rebuildFilteredFindings()
-			a.refreshDefaultExportPath()
-			ok, _ := rep.VerifyIntegrity()
-			if ok {
-				a.setToast("스냅샷 로드 완료 (SHA-256 무결성 검증 OK): "+ent.ReportID, false)
-			} else {
-				a.setToast("스냅샷 로드 완료 (경고: SHA-256 무결성 불일치)", true)
-			}
-		}
+		a.openSelectedHistorySnapshot()
+	}
+}
+
+func (a *App) openSelectedHistorySnapshot() {
+	if a.state.HistoryCursor < 0 || a.state.HistoryCursor >= len(a.state.HistoryEntries) {
+		return
+	}
+	ent := a.state.HistoryEntries[a.state.HistoryCursor]
+	rep, p, err := a.histStore.Load(ent.ReportID)
+	if err != nil {
+		a.setToast("보고서 로드 실패: "+err.Error(), true)
+		return
+	}
+	a.state.Report = rep
+	a.currentPath = p
+	a.state.ActiveTab = ui.TabFindings
+	a.state.FindingCursor = 0
+	a.state.FindingScroll = 0
+	a.state.DetailScroll = 0
+	a.rebuildFilteredFindings()
+	a.refreshDefaultExportPath()
+	ok, _ := rep.VerifyIntegrity()
+	if ok {
+		a.setToast("스냅샷 로드 완료 (SHA-256 무결성 검증 OK): "+ent.ReportID, false)
+	} else {
+		a.setToast("스냅샷 로드 완료 (경고: SHA-256 무결성 불일치)", true)
 	}
 }
 
@@ -1434,21 +1639,38 @@ func (a *App) executeExport() {
 		a.refreshDefaultExportPath()
 		outPath = a.state.ExportPath
 	}
+	outPath = config.ExpandPath(outPath)
+	if strings.HasSuffix(outPath, string(filepath.Separator)) {
+		outPath = filepath.Join(outPath, a.defaultExportFilename(fmtName))
+	} else if info, err := os.Stat(outPath); err == nil && info.IsDir() {
+		outPath = filepath.Join(outPath, a.defaultExportFilename(fmtName))
+	}
+	if absPath, err := filepath.Abs(outPath); err == nil {
+		outPath = absPath
+	}
 	if err := report.ExportToFile(outPath, a.state.Report, fmtName, report.ExportOptions{}); err != nil {
 		a.setToast("내보내기 실패: "+err.Error(), true)
 		return
 	}
+	a.state.ExportPath = outPath
+	a.state.ExportPathCursor = len([]rune(outPath))
 	msg := fmt.Sprintf("감사 증적 저장 완료 (%s): %s", strings.ToUpper(fmtName), outPath)
 	a.state.LastExportMsg = msg
 	a.setToast(msg, false)
 }
 
-func (a *App) refreshDefaultExportPath() {
-	fmtName := a.state.ExportFormats[a.state.ExportFormatIdx]
-	dir := a.cfgMgr.Get().DefaultOutputDir
-	if dir == "" {
-		dir = "."
+func (a *App) defaultExportDir() string {
+	dir := config.ExpandPath(a.cfgMgr.Get().DefaultOutputDir)
+	if dir == "" || dir == "." {
+		dir = config.ResolveDefaultExportDir()
 	}
+	if absDir, err := filepath.Abs(dir); err == nil {
+		dir = absDir
+	}
+	return dir
+}
+
+func (a *App) defaultExportFilename(fmtName string) string {
 	host := a.osInfo.Hostname
 	ts := time.Now().Format("20060102-150405")
 	if a.state.Report != nil {
@@ -1462,7 +1684,326 @@ func (a *App) refreshDefaultExportPath() {
 	if host == "" {
 		host = "localhost"
 	}
-	a.state.ExportPath = filepath.Join(dir, fmt.Sprintf("secaudit-%s-%s.%s", host, ts, fmtName))
+	return fmt.Sprintf("secaudit-%s-%s.%s", host, ts, fmtName)
+}
+
+func (a *App) refreshDefaultExportPath() {
+	fmtName := a.state.ExportFormats[a.state.ExportFormatIdx]
+	a.state.ExportPath = filepath.Join(a.defaultExportDir(), a.defaultExportFilename(fmtName))
+	a.state.ExportPathCursor = len([]rune(a.state.ExportPath))
+	a.exportPathCustom = false
+}
+
+func (a *App) onExportFormatChanged() {
+	fmtName := a.state.ExportFormats[a.state.ExportFormatIdx]
+	if a.exportPathCustom && strings.TrimSpace(a.state.ExportPath) != "" {
+		cur := strings.TrimSpace(a.state.ExportPath)
+		ext := filepath.Ext(cur)
+		if ext != "" {
+			cur = strings.TrimSuffix(cur, ext) + "." + fmtName
+		} else {
+			cur = cur + "." + fmtName
+		}
+		a.state.ExportPath = cur
+		a.state.ExportPathCursor = len([]rune(cur))
+		return
+	}
+	a.refreshDefaultExportPath()
+}
+
+func (a *App) openFileBrowser() {
+	fmtName := a.state.ExportFormats[a.state.ExportFormatIdx]
+	fileName := a.defaultExportFilename(fmtName)
+	defaultDir := a.defaultExportDir()
+	startDir := defaultDir
+
+	cur := config.ExpandPath(strings.TrimSpace(a.state.ExportPath))
+	if cur != "" {
+		if absCur, err := filepath.Abs(cur); err == nil {
+			cur = absCur
+		}
+		if info, err := os.Stat(cur); err == nil && info.IsDir() {
+			startDir = cur
+		} else {
+			if base := filepath.Base(cur); base != "" && base != "." && base != string(filepath.Separator) {
+				fileName = base
+			}
+			startDir = filepath.Dir(cur)
+		}
+	}
+
+	if _, err := os.Stat(startDir); err != nil {
+		if startDir == defaultDir {
+			if mkErr := os.MkdirAll(startDir, 0o755); mkErr != nil {
+				a.setToast("기본 Export 디렉토리 생성 실패: "+mkErr.Error(), true)
+			}
+		}
+	}
+	startDir = resolveExistingDir(startDir)
+
+	a.state.FBFileName = fileName
+	a.lastFBClickID = -1
+	a.lastFBClickAt = time.Time{}
+	a.fbClickReleased = true
+	a.loadFileBrowserDir(startDir)
+	a.state.Modal = ui.ModalFileBrowser
+}
+
+func resolveExistingDir(dir string) string {
+	cur := filepath.Clean(dir)
+	for cur != "" {
+		if info, err := os.Stat(cur); err == nil && info.IsDir() {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return home
+	}
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		return cwd
+	}
+	return "."
+}
+
+func (a *App) loadFileBrowserDir(dir string) {
+	absDir := dir
+	if p, err := filepath.Abs(dir); err == nil {
+		absDir = p
+	}
+	a.state.FBDir = absDir
+	a.state.FBError = ""
+	a.state.FBCursor = 0
+	a.state.FBScroll = 0
+
+	rawEntries, err := os.ReadDir(absDir)
+	if err != nil {
+		a.state.FBEntries = nil
+		a.state.FBError = err.Error()
+		return
+	}
+
+	var dirs, files []ui.FileBrowserEntry
+	for _, de := range rawEntries {
+		name := de.Name()
+		if !a.state.FBShowHidden && strings.HasPrefix(name, ".") {
+			continue
+		}
+		fullPath := filepath.Join(absDir, name)
+		isDir := de.IsDir()
+		var size int64
+		var mod time.Time
+		if info, infoErr := de.Info(); infoErr == nil {
+			size = info.Size()
+			mod = info.ModTime()
+			if info.Mode()&os.ModeSymlink != 0 {
+				if statInfo, statErr := os.Stat(fullPath); statErr == nil {
+					isDir = statInfo.IsDir()
+					size = statInfo.Size()
+				}
+			}
+		}
+		entry := ui.FileBrowserEntry{
+			Name:    name,
+			Path:    fullPath,
+			IsDir:   isDir,
+			Size:    size,
+			ModTime: mod,
+		}
+		if isDir {
+			dirs = append(dirs, entry)
+		} else {
+			files = append(files, entry)
+		}
+	}
+
+	sort.Slice(dirs, func(i, j int) bool {
+		return strings.ToLower(dirs[i].Name) < strings.ToLower(dirs[j].Name)
+	})
+	sort.Slice(files, func(i, j int) bool {
+		return strings.ToLower(files[i].Name) < strings.ToLower(files[j].Name)
+	})
+
+	list := make([]ui.FileBrowserEntry, 0, len(dirs)+len(files)+1)
+	parent := filepath.Dir(absDir)
+	if parent != absDir {
+		list = append(list, ui.FileBrowserEntry{
+			Name:  "..",
+			Path:  parent,
+			IsDir: true,
+			IsUp:  true,
+		})
+	}
+	list = append(list, dirs...)
+	list = append(list, files...)
+	a.state.FBEntries = list
+}
+
+func (a *App) moveFileBrowserCursor(delta int) {
+	n := len(a.state.FBEntries)
+	if n == 0 {
+		return
+	}
+	a.state.FBCursor = clampInt(a.state.FBCursor+delta, 0, n-1)
+	vis := maxInt(1, a.hitMap.FileBrowserListH)
+	if a.state.FBCursor < a.state.FBScroll {
+		a.state.FBScroll = a.state.FBCursor
+	} else if a.state.FBCursor >= a.state.FBScroll+vis {
+		a.state.FBScroll = a.state.FBCursor - vis + 1
+	}
+}
+
+func (a *App) applyFileBrowserPath(chosenPath string) {
+	if absPath, err := filepath.Abs(chosenPath); err == nil {
+		chosenPath = absPath
+	}
+	a.state.ExportPath = chosenPath
+	a.state.ExportPathCursor = len([]rune(chosenPath))
+	a.state.ExportField = 1
+	a.exportPathCustom = true
+	a.state.Modal = ui.ModalNone
+	a.setToast("저장 경로 선택됨: "+chosenPath, false)
+}
+
+func (a *App) activateFileBrowserEntry() {
+	if a.state.FBCursor < 0 || a.state.FBCursor >= len(a.state.FBEntries) {
+		return
+	}
+	ent := a.state.FBEntries[a.state.FBCursor]
+	if ent.IsDir {
+		a.loadFileBrowserDir(ent.Path)
+		return
+	}
+	a.applyFileBrowserPath(ent.Path)
+}
+
+func (a *App) handleFileBrowserKey(ev *tcell.EventKey) {
+	if input.IsCtrlKey(ev, 's') {
+		a.applyFileBrowserPath(filepath.Join(a.state.FBDir, a.state.FBFileName))
+		return
+	}
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.state.Modal = ui.ModalNone
+	case tcell.KeyUp:
+		a.moveFileBrowserCursor(-1)
+	case tcell.KeyDown:
+		a.moveFileBrowserCursor(1)
+	case tcell.KeyPgUp:
+		a.moveFileBrowserCursor(-10)
+	case tcell.KeyPgDn:
+		a.moveFileBrowserCursor(10)
+	case tcell.KeyHome:
+		a.moveFileBrowserCursor(-99999)
+	case tcell.KeyEnd:
+		a.moveFileBrowserCursor(99999)
+	case tcell.KeyLeft, tcell.KeyBackspace, tcell.KeyBackspace2:
+		parent := filepath.Dir(a.state.FBDir)
+		if parent != a.state.FBDir {
+			a.loadFileBrowserDir(parent)
+		}
+	case tcell.KeyRight:
+		if a.state.FBCursor >= 0 && a.state.FBCursor < len(a.state.FBEntries) && a.state.FBEntries[a.state.FBCursor].IsDir {
+			a.loadFileBrowserDir(a.state.FBEntries[a.state.FBCursor].Path)
+		}
+	case tcell.KeyEnter:
+		a.activateFileBrowserEntry()
+	case tcell.KeyRune:
+		for _, r := range input.NormalizeShortcutRunes(ev.Rune()) {
+			switch r {
+			case ' ':
+				a.applyFileBrowserPath(filepath.Join(a.state.FBDir, a.state.FBFileName))
+				return
+			case 'j', 'J':
+				a.moveFileBrowserCursor(1)
+			case 'k', 'K':
+				a.moveFileBrowserCursor(-1)
+			case 's', 'S':
+				a.applyFileBrowserPath(filepath.Join(a.state.FBDir, a.state.FBFileName))
+				return
+			case '.', 'h', 'H':
+				a.state.FBShowHidden = !a.state.FBShowHidden
+				a.loadFileBrowserDir(a.state.FBDir)
+				return
+			case '~':
+				if home, err := os.UserHomeDir(); err == nil && home != "" {
+					a.loadFileBrowserDir(home)
+				}
+				return
+			case 'd', 'D':
+				a.jumpToDefaultExportDir()
+				return
+			case 'q', 'Q':
+				a.state.Modal = ui.ModalNone
+				return
+			}
+		}
+	}
+}
+
+func (a *App) handleFileBrowserMouse(ev *tcell.EventMouse, scrollLines int) {
+	mx, my := ev.Position()
+	btn := ev.Buttons()
+	if btn&tcell.WheelUp != 0 {
+		a.moveFileBrowserCursor(-scrollLines)
+		return
+	}
+	if btn&tcell.WheelDown != 0 {
+		a.moveFileBrowserCursor(scrollLines)
+		return
+	}
+	if btn&tcell.Button1 == 0 {
+		return
+	}
+	for _, b := range a.hitMap.FileBrowserButtons {
+		if b.Rect.Contains(mx, my) {
+			switch b.ID {
+			case 1:
+				a.applyFileBrowserPath(filepath.Join(a.state.FBDir, a.state.FBFileName))
+			case 2:
+				a.jumpToDefaultExportDir()
+			case 3:
+				a.state.FBShowHidden = !a.state.FBShowHidden
+				a.loadFileBrowserDir(a.state.FBDir)
+			case 4:
+				a.state.Modal = ui.ModalNone
+			}
+			return
+		}
+	}
+	for _, r := range a.hitMap.FileBrowserRows {
+		if r.Rect.Contains(mx, my) {
+			now := ev.When()
+			if now.IsZero() {
+				now = time.Now()
+			}
+			isDouble := a.fbClickReleased && a.lastFBClickID == r.ID && now.Sub(a.lastFBClickAt) <= doubleClickThreshold
+			a.state.FBCursor = r.ID
+			if isDouble {
+				a.lastFBClickID = -1
+				a.lastFBClickAt = time.Time{}
+				a.fbClickReleased = false
+				a.activateFileBrowserEntry()
+			} else {
+				a.lastFBClickID = r.ID
+				a.lastFBClickAt = now
+				a.fbClickReleased = false
+			}
+			return
+		}
+	}
+}
+
+func (a *App) jumpToDefaultExportDir() {
+	defDir := a.defaultExportDir()
+	if err := os.MkdirAll(defDir, 0o755); err != nil {
+		a.setToast("기본 Export 디렉토리 생성 실패: "+err.Error(), true)
+	}
+	a.loadFileBrowserDir(resolveExistingDir(defDir))
 }
 
 func (a *App) switchTab(tab ui.TabID) {
@@ -1471,7 +2012,9 @@ func (a *App) switchTab(tab ui.TabID) {
 	if tab == ui.TabHistory {
 		a.reloadHistory()
 	} else if tab == ui.TabExport {
-		a.refreshDefaultExportPath()
+		if !a.exportPathCustom || strings.TrimSpace(a.state.ExportPath) == "" {
+			a.refreshDefaultExportPath()
+		}
 	}
 }
 

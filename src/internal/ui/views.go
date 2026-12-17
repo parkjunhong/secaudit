@@ -10,6 +10,7 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -44,7 +45,18 @@ const (
 	ModalHelp
 	ModalIssues
 	ModalQuit
+	ModalFileBrowser
 )
+
+// FileBrowserEntry는 파일 탐색기 모달에 표시되는 단일 디렉토리/파일 항목입니다.
+type FileBrowserEntry struct {
+	Name    string
+	Path    string
+	IsDir   bool
+	IsUp    bool
+	Size    int64
+	ModTime time.Time
+}
 
 // FilterMode는 [1] Findings 상태 필터 열거형입니다.
 type FilterMode int
@@ -123,7 +135,13 @@ type HitMap struct {
 	ListRows           []HitRegion
 	PkgIndexRows       []HitRegion
 	NewAuditRegions    []HitRegion
+	NewAuditTextInputs []TextInputHit
 	ExportRegions      []HitRegion
+	ExportTextInput    *TextInputHit
+	FileBrowserRect    PanelRect
+	FileBrowserListH   int
+	FileBrowserRows    []HitRegion
+	FileBrowserButtons []HitRegion
 	MaxDetailScroll    int
 	MaxPkgDetailScroll int
 	MaxDiffScroll      int
@@ -206,7 +224,9 @@ type RenderState struct {
 	// [3] New Audit Form
 	FormFocus       int // 0: OSS/CVE 입력, 1: 패키지 입력, 2: 온라인/오프라인 토글, 3: 타깃 감사 실행, 4: 전체 시스템 스캔
 	FormOSSInput    string
+	FormOSSCursor   int
 	FormPkgInput    string
+	FormPkgCursor   int
 	FormExtractedID []string
 
 	// [4] History & Diff
@@ -218,11 +238,12 @@ type RenderState struct {
 	DiffScroll     int
 
 	// [5] Export
-	ExportFormatIdx int
-	ExportFormats   []string
-	ExportPath      string
-	ExportField     int // 0: 포맷, 1: 경로, 2: 실행 버튼
-	LastExportMsg   string
+	ExportFormatIdx  int
+	ExportFormats    []string
+	ExportPath       string
+	ExportPathCursor int
+	ExportField      int // 0: 포맷, 1: 경로, 2: 실행 버튼
+	LastExportMsg    string
 
 	// Modal 상태
 	Modal         ModalKind
@@ -233,6 +254,15 @@ type RenderState struct {
 	WaiverEnabled bool
 	SettingsField int
 	ConfigCopy    config.Config
+
+	// [5] Export 파일 탐색기 모달 상태
+	FBDir        string
+	FBFileName   string
+	FBEntries    []FileBrowserEntry
+	FBCursor     int
+	FBScroll     int
+	FBShowHidden bool
+	FBError      string
 }
 
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
@@ -1101,28 +1131,13 @@ func renderNewAuditTab(screen tcell.Screen, area PanelRect, st RenderState, hm *
 		}
 		return st.Theme.InputNormal
 	}
-	cursorSuffix := func(active bool) string {
-		if !active {
-			return ""
-		}
-		if st.CursorBlinkOn {
-			return "█"
-		}
-		return " "
-	}
 
 	DrawString(screen, x, y, "1) OS 권고번호 / CVE 목록 (공백·콤마·자유 텍스트 입력):", st.Theme.ColHeader)
 	y++
-	val0 := TruncateDisplay(st.FormOSSInput, maxInt(4, maxW-3), "…")
 	r0 := PanelRect{X: x, Y: y, W: maxW, H: 1}
-	FillRect(screen, r0, fieldStyle(0))
-	DrawString(screen, x+1, y, val0+cursorSuffix(st.FormFocus == 0), fieldStyle(0))
+	hit0 := DrawTextInputField(screen, r0, 0, st.FormOSSInput, st.FormOSSCursor, st.FormFocus == 0, st.CursorBlinkOn, fieldStyle(0), hm)
 	hm.NewAuditRegions = append(hm.NewAuditRegions, HitRegion{Rect: r0, ID: 0})
-	if st.FormFocus == 0 {
-		hm.CursorVisible = true
-		hm.CursorX = minInt(x+1+DisplayWidth(val0), x+maxW-1)
-		hm.CursorY = y
-	}
+	hm.NewAuditTextInputs = append(hm.NewAuditTextInputs, hit0)
 	y++
 	if len(st.FormExtractedID) > 0 {
 		ext := fmt.Sprintf("   ↳ 자동 추출됨 (%d건): %s", len(st.FormExtractedID), strings.Join(st.FormExtractedID, ", "))
@@ -1134,16 +1149,10 @@ func renderNewAuditTab(screen tcell.Screen, area PanelRect, st RenderState, hm *
 
 	DrawString(screen, x, y, "2) 대상 패키지명 (선택, 공백 또는 콤마 구분):", st.Theme.ColHeader)
 	y++
-	val1 := TruncateDisplay(st.FormPkgInput, maxInt(4, maxW-3), "…")
 	r1 := PanelRect{X: x, Y: y, W: maxW, H: 1}
-	FillRect(screen, r1, fieldStyle(1))
-	DrawString(screen, x+1, y, val1+cursorSuffix(st.FormFocus == 1), fieldStyle(1))
+	hit1 := DrawTextInputField(screen, r1, 1, st.FormPkgInput, st.FormPkgCursor, st.FormFocus == 1, st.CursorBlinkOn, fieldStyle(1), hm)
 	hm.NewAuditRegions = append(hm.NewAuditRegions, HitRegion{Rect: r1, ID: 1})
-	if st.FormFocus == 1 {
-		hm.CursorVisible = true
-		hm.CursorX = minInt(x+1+DisplayWidth(val1), x+maxW-1)
-		hm.CursorY = y
-	}
+	hm.NewAuditTextInputs = append(hm.NewAuditTextInputs, hit1)
 	y += 2
 
 	modeLabel := "온라인 (공식 보안 API + 로컬 체인지로그)"
@@ -1177,7 +1186,7 @@ func renderNewAuditTab(screen tcell.Screen, area PanelRect, st RenderState, hm *
 		ID:   4,
 	})
 
-	drawPanelFooter(screen, area, "[마우스클릭/Tab/↑↓]항목선택 [Space]모드전환 [Enter]실행 [Esc]Findings복귀", st.Theme)
+	drawPanelFooter(screen, area, "[클릭/←→]커서이동 [Tab/↑↓]항목선택 [Space]모드전환 [Enter]실행 [Esc]Findings복귀", st.Theme)
 }
 
 func renderHistoryTab(screen tcell.Screen, area PanelRect, st RenderState, hm *HitMap) {
@@ -1249,7 +1258,7 @@ func renderHistoryTab(screen tcell.Screen, area PanelRect, st RenderState, hm *H
 			hm.ListRows = append(hm.ListRows, HitRegion{Rect: PanelRect{X: leftRect.X + 1, Y: y, W: innerW, H: 1}, ID: idx})
 		}
 	}
-	drawPanelFooter(screen, leftRect, "[Enter]스냅샷열기 [b]기준(★)지정/해제 [d]비교 [x]삭제", st.Theme)
+	drawPanelFooter(screen, leftRect, "[Enter/더블클릭]스냅샷열기 [b]기준(★)지정/해제 [d]비교 [x]삭제", st.Theme)
 
 	// 우측 Diff 패널: 상단 3줄(Old/New 메타, 집계 요약, 구분선) 고정 + 취약점 목록만 스크롤
 	rInnerW := rightRect.W - 4
@@ -1367,26 +1376,31 @@ func renderExportTab(screen tcell.Screen, area PanelRect, st RenderState, hm *Hi
 	}
 	y += 2
 
-	DrawString(screen, x, y, "2) 저장 파일 경로:", st.Theme.ColHeader)
+	DrawString(screen, x, y, "2) 저장 파일 경로 ([클릭/←→] 커서 이동 · [Ctrl+O] 파일 탐색기):", st.Theme.ColHeader)
 	y++
 	pStyle := st.Theme.InputNormal
-	pVal := TruncateDisplay(st.ExportPath, maxInt(4, maxW-3), "…")
-	pDisplay := pVal
 	if st.ExportField == 1 {
 		pStyle = st.Theme.InputFocused
-		if st.CursorBlinkOn {
-			pDisplay += "█"
-		} else {
-			pDisplay += " "
-		}
-		hm.CursorVisible = true
-		hm.CursorX = minInt(x+1+DisplayWidth(pVal), x+maxW-1)
-		hm.CursorY = y
 	}
-	pathRect := PanelRect{X: x, Y: y, W: maxW, H: 1}
-	FillRect(screen, pathRect, pStyle)
-	DrawString(screen, x+1, y, pDisplay, pStyle)
+	browseBtn := " [ 📂 탐색 (Ctrl+O) ] "
+	browseW := DisplayWidth(browseBtn)
+	pathW := maxW
+	showInlineBrowse := maxW >= browseW+20
+	if showInlineBrowse {
+		pathW = maxW - browseW - 1
+	}
+	pathRect := PanelRect{X: x, Y: y, W: pathW, H: 1}
+	pathHit := DrawTextInputField(screen, pathRect, 100, st.ExportPath, st.ExportPathCursor, st.ExportField == 1, st.CursorBlinkOn, pStyle, hm)
 	hm.ExportRegions = append(hm.ExportRegions, HitRegion{Rect: pathRect, ID: 100})
+	hm.ExportTextInput = &pathHit
+	if showInlineBrowse {
+		bx := x + pathW + 1
+		DrawString(screen, bx, y, browseBtn, st.Theme.FilterInactive)
+		hm.ExportRegions = append(hm.ExportRegions, HitRegion{
+			Rect: PanelRect{X: bx, Y: y, W: browseW, H: 1},
+			ID:   102,
+		})
+	}
 	y += 2
 
 	bStyle := st.Theme.InputNormal
@@ -1399,12 +1413,29 @@ func renderExportTab(screen tcell.Screen, area PanelRect, st RenderState, hm *Hi
 		Rect: PanelRect{X: x, Y: y, W: DisplayWidth(saveBtn), H: 1},
 		ID:   101,
 	})
+	if !showInlineBrowse {
+		bx := x + DisplayWidth(saveBtn) + 2
+		if bx+browseW <= x+maxW {
+			DrawString(screen, bx, y, browseBtn, st.Theme.FilterInactive)
+			hm.ExportRegions = append(hm.ExportRegions, HitRegion{
+				Rect: PanelRect{X: bx, Y: y, W: browseW, H: 1},
+				ID:   102,
+			})
+		}
+	}
 	y += 2
 
 	if st.LastExportMsg != "" {
-		DrawString(screen, x, y, TruncateDisplay(st.LastExportMsg, maxW, "…"), st.Theme.StatusOK)
+		maxMsgY := area.Y + area.H - 3
+		for _, wl := range WrapText(st.LastExportMsg, maxW) {
+			if y > maxMsgY {
+				break
+			}
+			DrawString(screen, x, y, wl, st.Theme.StatusOK)
+			y++
+		}
 	}
-	drawPanelFooter(screen, area, "[클릭/←→]포맷선택 [Tab]항목이동 [Enter]파일저장 [Esc]Findings복귀", st.Theme)
+	drawPanelFooter(screen, area, "[클릭/←→]포맷·커서이동 [Ctrl+O]파일탐색기 [Tab]항목이동 [Enter]파일저장 [Esc]Findings복귀", st.Theme)
 }
 
 func renderActionAndFooter(screen tcell.Screen, w, h int, st RenderState) {
@@ -1528,8 +1559,9 @@ func renderModal(screen tcell.Screen, w, h int, st RenderState, hm *HitMap) {
 			"n               : [Findings] 선택 항목 감사자 소견·예외 승인(Waiver) 편집",
 			"c / y           : 현재 패널 핵심 항목 복사 (조치명령/패키지/Diff, X11+OSC52)",
 			"s / e / r       : 이력 저장 / Export 탭 이동 / 전체 시스템 재스캔",
-			"b / d / x       : [History] 기준(★) 지정·해제 / Diff 비교 / 이력 삭제",
-			"F3 / q / Esc    : 설정 / 종료 확인 / 모달 닫기 (한글 2벌식 단축키 지원)",
+			"b / d / x       : [History] 기준(★) 지정·해제 / Diff 비교 / 이력 삭제 (더블클릭 열기)",
+			"Ctrl+O / ←→     : [Export] 파일 탐색기 열기 / 입력창 커서 이동 (마우스 클릭 지원)",
+			"F3 / q / Esc    : 설정 / 종료 확인 / 모달 닫기 (비영문 키보드 단축키 전역 지원)",
 		}
 		for i, hl := range helpLines {
 			if rect.Y+2+i >= rect.Y+rect.H-2 {
@@ -1559,6 +1591,141 @@ func renderModal(screen tcell.Screen, w, h int, st RenderState, hm *HitMap) {
 		DrawBox(screen, qRect, st.Theme.StatusWarn, "종료 확인", st.Theme.StatusWarn)
 		DrawString(screen, qRect.X+3, qRect.Y+2, "secaudit TUI 워크벤치를 종료하시겠습니까?", st.Theme.ModalBg)
 		DrawString(screen, qRect.X+3, qRect.Y+4, "[y / Enter] 종료     [n / Esc] 취소", st.Theme.Accent)
+
+	case ModalFileBrowser:
+		renderFileBrowserModal(screen, w, h, st, hm)
+	}
+}
+
+func renderFileBrowserModal(screen tcell.Screen, w, h int, st RenderState, hm *HitMap) {
+	mw := minInt(w-6, 88)
+	mh := minInt(h-4, 24)
+	if mw < 44 {
+		mw = maxInt(20, w-2)
+	}
+	if mh < 12 {
+		mh = maxInt(10, h-2)
+	}
+	rect := PanelRect{X: (w - mw) / 2, Y: (h - mh) / 2, W: mw, H: mh}
+	hm.FileBrowserRect = rect
+	FillRect(screen, rect, st.Theme.ModalBg)
+	DrawBox(screen, rect, st.Theme.BorderFocus, "📂 저장 경로 선택 (파일 탐색기 — Ctrl+O)", st.Theme.BorderFocus)
+
+	x := rect.X + 2
+	innerW := rect.W - 4
+	y := rect.Y + 1
+
+	// 현재 위치 표시줄
+	hiddenTag := "숨김:OFF"
+	if st.FBShowHidden {
+		hiddenTag = "숨김:ON"
+	}
+	dirHeader := fmt.Sprintf("현재 위치: %s  [%s]", st.FBDir, hiddenTag)
+	DrawString(screen, x, y, TruncateDisplay(dirHeader, innerW, "…"), st.Theme.Accent)
+	y++
+	DrawString(screen, x, y, strings.Repeat("─", innerW), st.Theme.Dim)
+	y++
+
+	// 목록 영역 높이 계산 (하단 4줄: 구분선, 미리보기, 버튼바, 안내문구)
+	listStartY := y
+	listEndY := rect.Y + rect.H - 5
+	listH := maxInt(1, listEndY-listStartY)
+	hm.FileBrowserListH = listH
+
+	if st.FBError != "" {
+		DrawString(screen, x, listStartY, TruncateDisplay("오류: "+st.FBError, innerW, "…"), st.Theme.StatusErr)
+	} else if len(st.FBEntries) == 0 {
+		DrawString(screen, x, listStartY, "(비어 있는 디렉토리입니다 — [Space]로 현재 디렉토리를 선택할 수 있습니다)", st.Theme.Dim)
+	} else {
+		scroll := st.FBScroll
+		if scroll < 0 {
+			scroll = 0
+		}
+		for row := 0; row < listH; row++ {
+			idx := scroll + row
+			if idx >= len(st.FBEntries) {
+				break
+			}
+			ent := st.FBEntries[idx]
+			ry := listStartY + row
+			selected := idx == st.FBCursor
+			rowStyle := st.Theme.ModalBg
+			if selected {
+				rowStyle = st.Theme.RowSelected
+			} else if ent.IsDir {
+				rowStyle = st.Theme.ColHeader
+			}
+			FillRect(screen, PanelRect{X: x, Y: ry, W: innerW, H: 1}, rowStyle)
+			pfx := "  "
+			if selected {
+				pfx = "▶ "
+			}
+			var label string
+			if ent.IsUp {
+				label = pfx + "📁 ../ (상위 디렉토리)"
+			} else if ent.IsDir {
+				label = pfx + "📁 " + ent.Name + "/"
+			} else {
+				sizeStr := formatFileSize(ent.Size)
+				nameW := maxInt(12, innerW-DisplayWidth(pfx)-DisplayWidth(sizeStr)-5)
+				label = pfx + "📄 " + PadDisplay(ent.Name, nameW) + " " + sizeStr
+			}
+			DrawString(screen, x, ry, TruncateDisplay(label, innerW, "…"), rowStyle)
+			hm.FileBrowserRows = append(hm.FileBrowserRows, HitRegion{
+				Rect: PanelRect{X: x, Y: ry, W: innerW, H: 1},
+				ID:   idx,
+			})
+		}
+	}
+
+	// 하단 구분선 + 저장 예정 경로 미리보기
+	sepY := rect.Y + rect.H - 5
+	DrawString(screen, x, sepY, strings.Repeat("─", innerW), st.Theme.Dim)
+
+	previewPath := filepath.Join(st.FBDir, st.FBFileName)
+	if st.FBCursor >= 0 && st.FBCursor < len(st.FBEntries) && !st.FBEntries[st.FBCursor].IsDir {
+		previewPath = st.FBEntries[st.FBCursor].Path
+	}
+	DrawString(screen, x, sepY+1, TruncateDisplay("선택 경로: "+previewPath, innerW, "…"), st.Theme.StatusOK)
+
+	// 클릭 가능한 액션 버튼 바
+	btnY := sepY + 2
+	buttons := []struct {
+		id    int
+		label string
+		style tcell.Style
+	}{
+		{1, " [ ✓ 현재 디렉토리 선택 (Space) ] ", st.Theme.TabActive},
+		{2, " [ 🏠 기본 Export ] ", st.Theme.FilterInactive},
+		{3, " [ . 숨김토글 ] ", st.Theme.FilterInactive},
+		{4, " [ ✖ 취소 (Esc) ] ", st.Theme.FilterInactive},
+	}
+	bx := x
+	for _, b := range buttons {
+		bw := DisplayWidth(b.label)
+		if bx+bw > rect.X+rect.W-2 {
+			break
+		}
+		DrawString(screen, bx, btnY, b.label, b.style)
+		hm.FileBrowserButtons = append(hm.FileBrowserButtons, HitRegion{
+			Rect: PanelRect{X: bx, Y: btnY, W: bw, H: 1},
+			ID:   b.id,
+		})
+		bx += bw + 1
+	}
+
+	hint := "[↑↓/휠]이동 [Enter/더블클릭]진입·파일선택 [←/BS]상위 [Space]현재폴더선택 [.]숨김 [~]홈 [Esc]취소"
+	DrawString(screen, x, rect.Y+rect.H-2, TruncateDisplay(hint, innerW, "…"), st.Theme.Dim)
+}
+
+func formatFileSize(n int64) string {
+	switch {
+	case n >= 1024*1024:
+		return fmt.Sprintf("%.1fMB", float64(n)/(1024*1024))
+	case n >= 1024:
+		return fmt.Sprintf("%.1fKB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%dB", n)
 	}
 }
 

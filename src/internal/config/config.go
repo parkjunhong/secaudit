@@ -20,7 +20,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.17.1"
+const FileVersion = "2026.12.18.1"
 
 // 애플리케이션 식별자 및 메타데이터 상수입니다.
 const (
@@ -78,7 +78,7 @@ func DefaultConfig() Config {
 		MouseScrollLines:     DefaultMouseScrollLines,
 		SplitRatio:           DefaultSplitRatio,
 		DefaultFormat:        DefaultExportFormat,
-		DefaultOutputDir:     ".",
+		DefaultOutputDir:     ResolveDefaultExportDir(),
 		HistoryDir:           ResolveDefaultHistoryDir(),
 		HistoryRetentionDays: DefaultRetentionDays,
 		AutoSaveHistory:      true,
@@ -105,8 +105,10 @@ func (c *Config) Normalize() {
 	if !IsValidFormat(c.DefaultFormat) {
 		c.DefaultFormat = DefaultExportFormat
 	}
-	if strings.TrimSpace(c.DefaultOutputDir) == "" {
-		c.DefaultOutputDir = "."
+	if trimmed := strings.TrimSpace(c.DefaultOutputDir); trimmed == "" || trimmed == "." {
+		c.DefaultOutputDir = ResolveDefaultExportDir()
+	} else {
+		c.DefaultOutputDir = ExpandPath(trimmed)
 	}
 	if strings.TrimSpace(c.HistoryDir) == "" {
 		c.HistoryDir = ResolveDefaultHistoryDir()
@@ -170,6 +172,18 @@ func ResolveDefaultHistoryDir() string {
 		return filepath.Join(".local", "share", AppName, "history")
 	}
 	return filepath.Join(home, ".local", "share", AppName, "history")
+}
+
+// ResolveDefaultExportDir는 XDG_DATA_HOME 또는 $HOME/.local/share 기준 기본 Export 디렉토리 경로를 반환합니다.
+func ResolveDefaultExportDir() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+		return filepath.Join(xdg, AppName, "export")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".local", "share", AppName, "export")
+	}
+	return filepath.Join(home, ".local", "share", AppName, "export")
 }
 
 // ExpandPath는 선두 '~' 표기를 사용자 홈 디렉토리로 확장합니다.

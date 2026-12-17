@@ -4,6 +4,7 @@
 # @license : Apache License 2.0
 # @since : 2026-12-17
 # @version : dev
+# readonly SCRIPT_FILE_VERSION="2026.12.18.1"
 # @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher, Arch Linux, Alpine Linux
 # =======================================
 

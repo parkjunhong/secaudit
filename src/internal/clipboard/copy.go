@@ -21,7 +21,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.17.2"
+const FileVersion = "2026.12.18.2"
 
 // ErrEmptyPayload는 복사할 텍스트가 비어 있을 때 반환됩니다.
 var ErrEmptyPayload = errors.New("복사할 텍스트가 비어 있습니다")
@@ -87,28 +87,63 @@ func WriteOSC52(w io.Writer, text string) error {
 	return err
 }
 
+type localClipBackend struct {
+	name      string
+	clipboard []string
+	primary   []string
+	needEnv   string
+}
+
 func tryLocalClipboard(text string) (string, bool) {
-	candidates := [][]string{
-		{"pbcopy"},
-		{"wl-copy"},
-		{"xclip", "-selection", "clipboard"},
-		{"xsel", "--clipboard", "--input"},
+	candidates := []localClipBackend{
+		{
+			name:      "pbcopy",
+			clipboard: []string{"pbcopy"},
+		},
+		{
+			name:      "wl-copy",
+			clipboard: []string{"wl-copy"},
+			primary:   []string{"wl-copy", "--primary"},
+			needEnv:   "WAYLAND_DISPLAY",
+		},
+		{
+			name:      "xclip",
+			clipboard: []string{"xclip", "-selection", "clipboard"},
+			primary:   []string{"xclip", "-selection", "primary"},
+			needEnv:   "DISPLAY",
+		},
+		{
+			name:      "xsel",
+			clipboard: []string{"xsel", "--clipboard", "--input"},
+			primary:   []string{"xsel", "--primary", "--input"},
+			needEnv:   "DISPLAY",
+		},
 	}
 	for _, c := range candidates {
-		if _, err := exec.LookPath(c[0]); err != nil {
+		if _, err := exec.LookPath(c.name); err != nil {
 			continue
 		}
-		if c[0] == "wl-copy" && os.Getenv("WAYLAND_DISPLAY") == "" {
+		if c.needEnv != "" && os.Getenv(c.needEnv) == "" {
 			continue
 		}
-		if (c[0] == "xclip" || c[0] == "xsel") && os.Getenv("DISPLAY") == "" {
-			continue
-		}
-		cmd := exec.Command(c[0], c[1:]...)
-		cmd.Stdin = strings.NewReader(text)
-		if err := cmd.Run(); err == nil {
-			return c[0], true
+		if err := runClipboardCmd(c.clipboard, text); err == nil {
+			if len(c.primary) > 0 {
+				// 터미널 Shift+Insert / 마우스 가운데 클릭 일관성을 위해 PRIMARY 셀렉션도 동시 동기화
+				if primaryErr := runClipboardCmd(c.primary, text); primaryErr != nil {
+					return c.name, true
+				}
+			}
+			return c.name, true
 		}
 	}
 	return "", false
+}
+
+func runClipboardCmd(args []string, text string) error {
+	if len(args) == 0 {
+		return errors.New("클립보드 명령이 비어 있습니다")
+	}
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Stdin = strings.NewReader(text)
+	return cmd.Run()
 }
