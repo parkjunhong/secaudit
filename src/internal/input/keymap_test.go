@@ -31,4 +31,13 @@ func TestTranslateKey_Korean2Set(t *testing.T) {
 	if got := TranslateKey(evSyllable); got.Action != ActionNone || got.Hint == "" {
 		t.Errorf("completed Hangul syllable should be blocked with hint, got %+v", got)
 	}
+	if got := TranslateKey(tcell.NewEventKey(tcell.KeyLeft, 0, tcell.ModShift)); got.Action != ActionResizeLeft {
+		t.Errorf("Shift+Left -> %v, want ActionResizeLeft", got.Action)
+	}
+	if got := TranslateKey(tcell.NewEventKey(tcell.KeyRight, 0, tcell.ModCtrl)); got.Action != ActionResizeRight {
+		t.Errorf("Ctrl+Right -> %v, want ActionResizeRight", got.Action)
+	}
+	if got := TranslateKey(tcell.NewEventKey(tcell.KeyRune, '[', tcell.ModNone)); got.Action != ActionResizeLeft {
+		t.Errorf("'[' -> %v, want ActionResizeLeft", got.Action)
+	}
 }
