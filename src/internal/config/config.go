@@ -20,7 +20,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.18.1"
+const FileVersion = "2026.12.18.2"
 
 // 애플리케이션 식별자 및 메타데이터 상수입니다.
 const (
@@ -56,18 +56,33 @@ const (
 	DefaultExportFormat  = "json"
 )
 
+// 탭별 패널 폭 비율(split_ratios) 키 및 커서 모양(pointer_shape) 설정값 상수입니다.
+const (
+	SplitKeyFindings = "findings"
+	SplitKeyPackages = "packages"
+	SplitKeyHistory  = "history"
+
+	PointerShapeAuto = "auto"
+	PointerShapeOff  = "off"
+)
+
 // Config는 ~/.config/secaudit/config.json 에 영속화되는 프로그램 설정입니다.
 type Config struct {
-	SchemaVersion        int     `json:"schema_version"`
-	Theme                string  `json:"theme"`
-	MouseScrollLines     int     `json:"mouse_scroll_lines"`
-	SplitRatio           float64 `json:"split_ratio"`
-	DefaultFormat        string  `json:"default_format"`
-	DefaultOutputDir     string  `json:"default_output_dir"`
-	HistoryDir           string  `json:"history_dir"`
-	HistoryRetentionDays int     `json:"history_retention_days"`
-	AutoSaveHistory      bool    `json:"auto_save_history"`
-	MaxWorkers           int     `json:"max_workers"`
+	SchemaVersion    int     `json:"schema_version"`
+	Theme            string  `json:"theme"`
+	MouseScrollLines int     `json:"mouse_scroll_lines"`
+	SplitRatio       float64 `json:"split_ratio"`
+	// SplitRatios는 탭별 좌측 패널 폭 비율입니다 (키: findings, packages, history).
+	// 값이 없는 탭은 SplitRatio(기본값)를 사용합니다.
+	SplitRatios map[string]float64 `json:"split_ratios,omitempty"`
+	// PointerShape는 경계선 위 마우스 커서 모양(OSC 22) 제어: "auto"(기본) 또는 "off".
+	PointerShape         string `json:"pointer_shape"`
+	DefaultFormat        string `json:"default_format"`
+	DefaultOutputDir     string `json:"default_output_dir"`
+	HistoryDir           string `json:"history_dir"`
+	HistoryRetentionDays int    `json:"history_retention_days"`
+	AutoSaveHistory      bool   `json:"auto_save_history"`
+	MaxWorkers           int    `json:"max_workers"`
 }
 
 // DefaultConfig는 표준 기본값이 채워진 Config를 반환합니다.
@@ -77,6 +92,7 @@ func DefaultConfig() Config {
 		Theme:                DefaultTheme,
 		MouseScrollLines:     DefaultMouseScrollLines,
 		SplitRatio:           DefaultSplitRatio,
+		PointerShape:         PointerShapeAuto,
 		DefaultFormat:        DefaultExportFormat,
 		DefaultOutputDir:     ResolveDefaultExportDir(),
 		HistoryDir:           ResolveDefaultHistoryDir(),
@@ -102,6 +118,20 @@ func (c *Config) Normalize() {
 	} else if c.SplitRatio > MaxSplitRatio {
 		c.SplitRatio = MaxSplitRatio
 	}
+	for key, ratio := range c.SplitRatios {
+		if !IsValidSplitKey(key) || ratio < MinSplitRatio || ratio > MaxSplitRatio {
+			delete(c.SplitRatios, key)
+		}
+	}
+	if len(c.SplitRatios) == 0 {
+		c.SplitRatios = nil
+	}
+	switch strings.ToLower(strings.TrimSpace(c.PointerShape)) {
+	case PointerShapeOff:
+		c.PointerShape = PointerShapeOff
+	default:
+		c.PointerShape = PointerShapeAuto
+	}
 	if !IsValidFormat(c.DefaultFormat) {
 		c.DefaultFormat = DefaultExportFormat
 	}
@@ -123,6 +153,39 @@ func (c *Config) Normalize() {
 	} else if c.MaxWorkers > MaxWorkers {
 		c.MaxWorkers = MaxWorkers
 	}
+}
+
+// IsValidSplitKey는 split_ratios 맵에서 허용하는 탭 키인지 확인합니다.
+func IsValidSplitKey(key string) bool {
+	switch key {
+	case SplitKeyFindings, SplitKeyPackages, SplitKeyHistory:
+		return true
+	default:
+		return false
+	}
+}
+
+// SplitRatioFor는 지정 탭 키의 패널 폭 비율을 반환합니다. 탭별 값이 없으면 기본값(SplitRatio)을 사용합니다.
+func (c Config) SplitRatioFor(key string) float64 {
+	if r, ok := c.SplitRatios[key]; ok && r >= MinSplitRatio && r <= MaxSplitRatio {
+		return r
+	}
+	if c.SplitRatio >= MinSplitRatio && c.SplitRatio <= MaxSplitRatio {
+		return c.SplitRatio
+	}
+	return DefaultSplitRatio
+}
+
+// clone은 SplitRatios 맵까지 복사한 Config를 반환합니다 (호출자 간 맵 공유 방지).
+func (c Config) clone() Config {
+	if c.SplitRatios != nil {
+		cp := make(map[string]float64, len(c.SplitRatios))
+		for k, v := range c.SplitRatios {
+			cp[k] = v
+		}
+		c.SplitRatios = cp
+	}
+	return c
 }
 
 // IsValidTheme는 theme가 지원 테마 프리셋 중 하나인지 확인합니다.
@@ -261,7 +324,7 @@ func (m *Manager) LastLoadError() error {
 func (m *Manager) Get() Config {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.cfg
+	return m.cfg.clone()
 }
 
 // Update는 콜백으로 설정을 수정하고 정규화합니다 (디스크 자동 저장 안 함).
@@ -270,13 +333,13 @@ func (m *Manager) Update(fn func(*Config)) Config {
 	defer m.mu.Unlock()
 	fn(&m.cfg)
 	m.cfg.Normalize()
-	return m.cfg
+	return m.cfg.clone()
 }
 
 // Save는 현재 설정을 0600 권한으로 원자적(tmp + rename) 저장합니다.
 func (m *Manager) Save() error {
 	m.mu.RLock()
-	cfg := m.cfg
+	cfg := m.cfg.clone()
 	m.mu.RUnlock()
 
 	dir := filepath.Dir(m.path)
