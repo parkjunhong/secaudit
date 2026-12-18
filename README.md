@@ -10,7 +10,7 @@
 
 1. **Hybrid CLI + Interactive TUI 아키텍처**
    - **Headless CLI**: Cron, Ansible, CI/CD(`--fail-on`), SSH 일괄 수집을 위한 무인 배치 모드와 기존 `patch-info` Long Option 100% 하위 호환.
-   - **Interactive TUI 워크벤치 (`tcell/v2`)**: 5개 탭(`[1] Findings`, `[2] Packages`, `[3] New Audit`, `[4] History & Diff`, `[5] Export`), 좌우 Split-Pane 상세, 체인지로그 CVE 하이라이트, 감사자 소견/예외(Waiver) 편집, 4종 TrueColor 테마, 한글 2벌식 자모 단축키, 마우스 클릭/휠, 로컬+OSC52 클립보드 복사.
+   - **Interactive TUI 워크벤치 (`tcell/v2`)**: 5개 탭(`[1] Findings`, `[2] Packages`, `[3] New Audit`, `[4] History & Diff`, `[5] Export`), 좌우 Split-Pane 상세(탭별 폭 기억·최대화·경계선 드래그), 폭에 맞춰 줄어드는 탭 바, 체인지로그 CVE 하이라이트, 감사자 소견/예외(Waiver) 편집, 4종 TrueColor 테마, 한글 2벌식 자모 단축키, 마우스 클릭/휠, 로컬+OSC52 클립보드 복사.
 2. **순수 Go 네이티브 버전 비교 엔진 (Zero-Subprocess)**
    - 외부 프로세스(`dpkg --compare-versions`, `vercmp`) 호출 없이 인메모리로 Debian(`epoch:upstream-debian`, `~`), RPM(`EVR`, `~`, `^`), Alpine(`apk`), Arch(`alpm`) 버전을 고속 비교합니다.
    - 커널 다중 버전 공존 시 최신 설치 버전(`max`) 판별 및 바이너리·소스 패키지 1회 매핑 캐시를 계승합니다.
@@ -30,6 +30,22 @@
    - 대상 서버의 패키지나 설정을 절대 변경하지 않으며, 일반(Non-root) 계정에서도 정상 동작합니다.
 
 ---
+
+### 🖱️ TUI 패널·탭 조작
+
+| 조작 | 동작 |
+|------|------|
+| `1`~`5` / `Shift+Tab` / `Ctrl+PgUp`·`Ctrl+PgDn` / 탭 바 위 마우스 휠 | 탭 이동 (`Shift+Tab`·`Ctrl+PgUp`은 이전, `Ctrl+PgDn`은 다음 탭, 양 끝에서 순환) |
+| `Tab` | 좌측 목록 ↔ 우측 상세 패널 포커스 전환 (탭마다 기억) |
+| `Shift+←→` / `[` `]` | 좌·우 패널 폭 조절 (탭별로 저장, 마지막 입력 후 약 0.7초 뒤 한 번만 저장) |
+| 경계선 드래그 | 패널 폭 조절. 마우스를 올리면 경계선이 초록색 굵은 선(`┃`)과 `◀▶` 손잡이로 강조되고, 드래그 중에는 노란색과 `좌 45% │ 우 55%` 라벨이 표시됩니다. |
+| 경계선 더블클릭 / `=` | 폭을 기본값(45%)으로 복원 |
+| `z` (한글 자판 `ㅋ`) | 포커스된 패널 최대화·복원 (`Esc`로도 복원, 최대화 중 `Tab`으로 좌우 전환) |
+
+- 터미널 폭이 **54칸 미만**이면 패널을 하나만 표시하고 `Tab`으로 좌·우를 전환합니다.
+- 탭 라벨은 폭에 맞춰 `[4] History & Diff (3)` → `4 History 3` → `4 Hist` → `4`(활성 탭만 이름 표시) 순으로 줄어들어 40칸에서도 다섯 탭이 모두 보입니다.
+- 경계선 위 마우스 커서는 `pointer_shape`(`auto`/`off`, [secaudit.conf(5)](man/man5/secaudit.conf.5))에 따라 OSC 22로 좌우 화살표(↔)가 되며, 지원하지 않는 터미널(GNOME Terminal·Terminator 등 VTE 계열, Tabby)에서는 무시되고 위의 경계선 강조만 표시됩니다. tmux·GNU screen·리눅스 콘솔에서는 전송하지 않습니다.
+- GNOME Terminal 등 일부 터미널은 `Ctrl+PgUp`/`Ctrl+PgDn`을 터미널 탭 전환에 사용하므로, 이 경우 `Shift+Tab`이나 `1`~`5`, 탭 바 마우스 휠을 사용하세요.
 
 ## ⚙️ CLI 옵션 명세 (Long Option 전용)
 

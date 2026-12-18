@@ -14,7 +14,7 @@ package input
 import "github.com/gdamore/tcell/v2"
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.18.1"
+const FileVersion = "2026.12.18.2"
 
 // Action은 TUI 이벤트 루프가 처리할 논리적 사용자 명령입니다.
 type Action int
@@ -58,6 +58,8 @@ const (
 	ActionHelp
 	ActionToggleMode
 	ActionDelete
+	ActionToggleMaximize
+	ActionResetSplit
 )
 
 // KeyEventResult는 tcell.EventKey를 해석한 논리적 액션 및 선택적 힌트 메시지입니다.
@@ -333,8 +335,14 @@ func TranslateKeys(ev *tcell.EventKey) []KeyEventResult {
 		}
 		return []KeyEventResult{{Action: ActionMoveRight}}
 	case tcell.KeyPgUp:
+		if hasCtrl {
+			return []KeyEventResult{{Action: ActionTabPrev}}
+		}
 		return []KeyEventResult{{Action: ActionPageUp}}
 	case tcell.KeyPgDn:
+		if hasCtrl {
+			return []KeyEventResult{{Action: ActionTabNext}}
+		}
 		return []KeyEventResult{{Action: ActionPageDown}}
 	case tcell.KeyHome:
 		return []KeyEventResult{{Action: ActionHome}}
@@ -399,6 +407,10 @@ func translateRune(r rune) KeyEventResult {
 		res.Action = ActionResizeLeft
 	case ']':
 		res.Action = ActionResizeRight
+	case 'z', 'Z':
+		res.Action = ActionToggleMaximize
+	case '=':
+		res.Action = ActionResetSplit
 	case 'q', 'Q':
 		res.Action = ActionQuit
 	case 'j', 'J':

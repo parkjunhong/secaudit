@@ -11,6 +11,7 @@ package ui
 import (
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/uniseg"
@@ -134,6 +135,49 @@ func WrapText(s string, width int) []string {
 		}
 	}
 	return out
+}
+
+// 줄바꿈 결과 캐시 상한(항목 수)입니다. 초과하면 전체를 비우고 다시 채웁니다.
+const wrapCacheMaxEntries = 256
+
+type wrapCacheKey struct {
+	text  string
+	width int
+}
+
+var (
+	wrapCacheMu sync.Mutex
+	wrapCache   = make(map[wrapCacheKey][]string)
+)
+
+// WrapTextCached는 WrapText 결과를 (텍스트, 폭) 키로 캐시합니다.
+// 패널 폭 드래그처럼 같은 텍스트를 연속 재렌더링할 때 그래핌 분해 비용을 줄입니다.
+// 반환 슬라이스는 캐시와 공유되므로 호출자는 읽기 전용으로만 사용해야 합니다.
+func WrapTextCached(s string, width int) []string {
+	key := wrapCacheKey{text: s, width: width}
+	wrapCacheMu.Lock()
+	if lines, ok := wrapCache[key]; ok {
+		wrapCacheMu.Unlock()
+		return lines
+	}
+	wrapCacheMu.Unlock()
+
+	lines := WrapText(s, width)
+
+	wrapCacheMu.Lock()
+	if len(wrapCache) >= wrapCacheMaxEntries {
+		wrapCache = make(map[wrapCacheKey][]string)
+	}
+	wrapCache[key] = lines
+	wrapCacheMu.Unlock()
+	return lines
+}
+
+// wrapCacheLen은 현재 캐시 항목 수를 반환합니다 (테스트용).
+func wrapCacheLen() int {
+	wrapCacheMu.Lock()
+	defer wrapCacheMu.Unlock()
+	return len(wrapCache)
 }
 
 // FillRect는 rect 영역을 공백과 style로 채웁니다.
