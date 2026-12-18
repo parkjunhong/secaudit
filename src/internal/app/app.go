@@ -13,6 +13,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,11 +34,16 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.18.2"
+const FileVersion = "2026.12.18.3"
 
 const (
 	issuesURL            = "https://github.com/parkjunhong/secaudit/issues"
 	doubleClickThreshold = 450 * time.Millisecond
+
+	// splitSaveDelay는 키보드 패널 폭 조절 후 설정 파일을 저장하기까지의 지연(디바운스)입니다.
+	splitSaveDelay = 700 * time.Millisecond
+	// maxEventBatch는 한 번의 다시 그리기 전에 모아서 처리할 대기 이벤트의 최대 개수입니다.
+	maxEventBatch = 256
 )
 
 // Options는 TUI 애플리케이션 초기화 옵션입니다.
@@ -81,6 +87,15 @@ type App struct {
 	x11Clip              *clipboard.X11Owner
 	blinkTicks           int
 	draggingSplit        bool
+	dragGrabDX           int // 드래그 시작 시 마우스와 경계선 사이의 열 오프셋 (-1..1)
+	lastSplitClickAt     time.Time
+	splitClickReleased   bool
+	tabRatios            map[ui.TabID]float64 // 탭별 좌측 패널 폭 비율
+	ratioDirty           map[ui.TabID]bool    // 아직 설정 파일에 저장되지 않은 탭
+	splitSaveAt          time.Time            // 지연 저장 마감 시각 (zero=예약 없음)
+	tabFocus             map[ui.TabID]bool    // 탭별 우측 패널 포커스 기억
+	tabMaximized         map[ui.TabID]bool    // 탭별 최대화 상태 기억
+	pointer              *ui.PointerShaper
 	exportPathCustom     bool
 	lastHistoryClickID   int
 	lastHistoryClickAt   time.Time
@@ -143,6 +158,11 @@ func NewApp(opts Options) (*App, error) {
 		historyClickReleased: true,
 		lastFBClickID:        -1,
 		fbClickReleased:      true,
+		splitClickReleased:   true,
+		tabRatios:            make(map[ui.TabID]float64),
+		ratioDirty:           make(map[ui.TabID]bool),
+		tabFocus:             make(map[ui.TabID]bool),
+		tabMaximized:         make(map[ui.TabID]bool),
 		asyncCh:              make(chan asyncResultMsg, 8),
 		progressCh:           make(chan audit.ProgressEvent, 128),
 		autoScanStart:        opts.AutoScanOnLaunch,
@@ -153,7 +173,7 @@ func NewApp(opts Options) (*App, error) {
 			OSInfo:          osInfo,
 			OnlineMode:      opts.OnlineMode,
 			ActiveTab:       ui.TabFindings,
-			SplitRatio:      cfg.SplitRatio,
+			SplitRatio:      cfg.SplitRatioFor(config.SplitKeyFindings),
 			CursorBlinkOn:   true,
 			Now:             time.Now(),
 			Report:          opts.InitialReport,
@@ -163,10 +183,36 @@ func NewApp(opts Options) (*App, error) {
 		},
 	}
 
+	for _, tab := range splitTabs {
+		a.tabRatios[tab] = cfg.SplitRatioFor(splitKey(tab))
+	}
+	a.state.SplitRatio = a.tabRatios[a.state.ActiveTab]
+
 	a.reloadHistory()
 	a.rebuildFilteredFindings()
 	a.refreshDefaultExportPath()
 	return a, nil
+}
+
+// splitTabs는 좌·우 분할 패널을 가진 탭 목록입니다.
+var splitTabs = []ui.TabID{ui.TabFindings, ui.TabPackages, ui.TabHistory}
+
+func isSplitTab(tab ui.TabID) bool {
+	return tab == ui.TabFindings || tab == ui.TabPackages || tab == ui.TabHistory
+}
+
+// splitKey는 탭에 대응하는 config.split_ratios 키를 반환합니다 (분할 탭이 아니면 "").
+func splitKey(tab ui.TabID) string {
+	switch tab {
+	case ui.TabFindings:
+		return config.SplitKeyFindings
+	case ui.TabPackages:
+		return config.SplitKeyPackages
+	case ui.TabHistory:
+		return config.SplitKeyHistory
+	default:
+		return ""
+	}
 }
 
 // Run은 tcell 스크린을 초기화하고 컨텍스트 종료 또는 사용자 종료 시까지 메인 루프를 실행합니다.
@@ -182,6 +228,11 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	a.screen.EnableMouse()
 	a.screen.Clear()
+
+	// 종료 시: 남은 패널 폭 저장 → 마우스 커서 모양 복원 (Fini보다 먼저 실행되도록 Fini 이후에 등록)
+	a.initPointer()
+	defer a.flushSplitSave()
+	defer a.pointer.Reset()
 
 	eventCh := make(chan tcell.Event, 32)
 	stopPoll := make(chan struct{})
@@ -226,7 +277,7 @@ func (a *App) Run(ctx context.Context) error {
 			return nil
 		case <-ticker.C:
 			a.state.Now = time.Now()
-			needDraw := false
+			needDraw := a.flushSplitSaveIfDue(a.state.Now)
 			if a.state.Busy {
 				a.state.SpinnerFrame++
 				needDraw = true
@@ -249,17 +300,72 @@ func (a *App) Run(ctx context.Context) error {
 			a.handleAsyncResult(msg)
 			a.draw()
 		case ev := <-eventCh:
-			quit := a.handleEvent(ctx, ev)
+			quit, dirty := a.handleEventBatch(ctx, ev, eventCh)
 			if quit {
 				return nil
 			}
-			a.draw()
+			if dirty {
+				a.draw()
+			}
 		}
 	}
 }
 
+// initPointer는 터미널 TTY로 OSC 22(마우스 커서 모양)를 보낼 PointerShaper를 준비합니다.
+// pointer_shape=auto이고 지원이 기대되는 환경(tmux·screen·리눅스 콘솔 제외)에서만 활성화됩니다.
+func (a *App) initPointer() {
+	var w io.Writer
+	if tty, ok := a.screen.Tty(); ok && tty != nil {
+		w = tty
+	}
+	enabled := ui.PointerSupportedByEnv(a.cfgMgr.Get().PointerShape, os.Getenv)
+	a.pointer = ui.NewPointerShaper(w, enabled)
+}
+
+// syncPointer는 경계선 위·드래그 중이면 좌우 화살표(↔) 커서로, 아니면 기본 커서로 맞춥니다.
+// PointerShaper가 상태가 바뀔 때만 전송하므로 매 프레임 호출해도 부담이 없습니다.
+func (a *App) syncPointer() {
+	shape := ui.PointerShapeDefault
+	if a.state.Modal == ui.ModalNone && (a.state.HoverSplit || a.draggingSplit) {
+		shape = ui.PointerShapeResizeEW
+	}
+	a.pointer.Set(shape)
+}
+
+// handleEventBatch는 첫 이벤트와 이미 대기 중인 이벤트(최대 maxEventBatch개)를 모아 처리하고,
+// 화면 변화가 있을 때만 dirty=true를 반환해 다시 그리기를 한 번으로 줄입니다.
+func (a *App) handleEventBatch(ctx context.Context, first tcell.Event, ch <-chan tcell.Event) (quit, dirty bool) {
+	q, d := a.processEvent(ctx, first)
+	if q {
+		return true, d
+	}
+	dirty = d
+	for i := 1; i < maxEventBatch; i++ {
+		select {
+		case ev := <-ch:
+			q, d = a.processEvent(ctx, ev)
+			dirty = dirty || d
+			if q {
+				return true, dirty
+			}
+		default:
+			return false, dirty
+		}
+	}
+	return false, dirty
+}
+
+// processEvent는 이벤트 1개를 처리합니다. 마우스 이동처럼 화면이 바뀌지 않는 이벤트는 dirty=false입니다.
+func (a *App) processEvent(ctx context.Context, ev tcell.Event) (quit, dirty bool) {
+	if mev, ok := ev.(*tcell.EventMouse); ok {
+		return false, a.handleMouse(ctx, mev)
+	}
+	return a.handleEvent(ctx, ev), true
+}
+
 func (a *App) draw() {
 	a.hitMap = ui.Render(a.screen, a.state)
+	a.syncPointer()
 	if a.hitMap.CursorVisible {
 		a.screen.ShowCursor(a.hitMap.CursorX, a.hitMap.CursorY)
 	} else {
@@ -315,7 +421,7 @@ func (a *App) startAuditAsync(ctx context.Context, req audit.Request) {
 		return
 	}
 	a.state.Busy = true
-	a.state.ActiveTab = ui.TabFindings
+	a.switchTab(ui.TabFindings)
 	a.state.FocusRight = false
 	a.state.BusyMessage = "보안 감사 준비 중..."
 	a.state.ScanProgress = buildInitialScanProgress(req, a.state.Now)
@@ -500,7 +606,7 @@ func (a *App) handleAsyncResult(msg asyncResultMsg) {
 		}
 		a.state.Report = msg.report
 		a.currentPath = msg.savedAs
-		a.state.ActiveTab = ui.TabFindings
+		a.switchTab(ui.TabFindings)
 		a.state.FindingCursor = 0
 		a.state.FindingScroll = 0
 		a.state.DetailScroll = 0
@@ -530,7 +636,54 @@ func (a *App) handleEvent(ctx context.Context, ev tcell.Event) bool {
 	return false
 }
 
-func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
+// handleMouse는 마우스 이벤트를 처리하고, 화면을 다시 그려야 하는지 반환합니다.
+// 버튼이 눌리지 않은 단순 이동은 호버 상태(경계선·탭)가 바뀐 경우에만 true입니다.
+// 드래그 중 비율이 그대로인 이동도 false라서, 연속 이동 이벤트에 대한 불필요한 재렌더링을 피합니다.
+func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) bool {
+	mx, my := ev.Position()
+	btn := ev.Buttons()
+	wasDragging := a.draggingSplit
+	ratioBefore := a.state.SplitRatio
+
+	a.handleMouseButtons(ctx, ev)
+	hoverChanged := a.updateHover(mx, my)
+
+	if btn == tcell.ButtonNone && !wasDragging {
+		return hoverChanged
+	}
+	if wasDragging && a.draggingSplit && btn&tcell.Button1 != 0 && a.state.SplitRatio == ratioBefore {
+		return hoverChanged
+	}
+	return true
+}
+
+// splitBorderHit은 좌표가 패널 경계선(양옆 한 칸 포함) 위인지 판정합니다.
+func (a *App) splitBorderHit(mx, my int) bool {
+	hm := a.hitMap
+	return hm.SplitBorderX >= 0 &&
+		my >= hm.SplitArea.Y && my < hm.SplitArea.Y+hm.SplitArea.H &&
+		mx >= hm.SplitBorderX-1 && mx <= hm.SplitBorderX+1
+}
+
+// updateHover는 마우스가 올라간 경계선·탭을 갱신하고 변경 여부를 반환합니다.
+// 모달이 열려 있거나 드래그 중에는 호버를 표시하지 않습니다.
+func (a *App) updateHover(mx, my int) bool {
+	hoverSplit, hoverTab := false, 0
+	if a.state.Modal == ui.ModalNone && !a.draggingSplit {
+		hoverSplit = a.splitBorderHit(mx, my)
+		for _, tr := range a.hitMap.Tabs {
+			if tr.Rect.Contains(mx, my) {
+				hoverTab = tr.ID + 1
+				break
+			}
+		}
+	}
+	changed := hoverSplit != a.state.HoverSplit || hoverTab != a.state.HoverTab
+	a.state.HoverSplit, a.state.HoverTab = hoverSplit, hoverTab
+	return changed
+}
+
+func (a *App) handleMouseButtons(ctx context.Context, ev *tcell.EventMouse) {
 	mx, my := ev.Position()
 	btn := ev.Buttons()
 	scrollLines := a.cfgMgr.Get().MouseScrollLines
@@ -538,6 +691,7 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	if btn&tcell.Button1 == 0 {
 		a.historyClickReleased = true
 		a.fbClickReleased = true
+		a.splitClickReleased = true
 	}
 
 	if a.state.Modal == ui.ModalFileBrowser {
@@ -551,21 +705,33 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 	// 좌우 패널 경계선 드래그 진행 / 종료 처리
 	if a.draggingSplit {
 		if btn&tcell.Button1 != 0 && a.hitMap.SplitArea.W > 0 {
-			ratio := float64(mx-a.hitMap.SplitArea.X) / float64(a.hitMap.SplitArea.W)
-			a.setSplitRatio(ratio, false)
+			// 잡은 위치(dragGrabDX)를 유지해 경계선이 마우스 쪽으로 튀지 않게 합니다.
+			// +0.5는 calcSplitWidths의 int() 내림이 정확히 목표 열에 닿도록 하는 보정입니다.
+			border := mx - a.dragGrabDX
+			ratio := (float64(border-a.hitMap.SplitArea.X) + 0.5) / float64(a.hitMap.SplitArea.W)
+			a.setSplitRatio(ratio)
 			return
 		}
 		a.draggingSplit = false
 		a.state.DraggingSplit = false
-		a.saveSplitRatio()
+		a.flushSplitSave() // 드래그를 끝내면 바로 저장
+		a.setToast(fmt.Sprintf("패널 폭 비율 조정됨: 좌측 %d%% / 우측 %d%%", a.splitPct(), 100-a.splitPct()), false)
 		return
 	}
 
 	if btn&tcell.WheelUp != 0 {
+		if a.hitMap.TabBar.Contains(mx, my) {
+			a.cycleTab(-1)
+			return
+		}
 		a.handleWheel(mx, my, -scrollLines)
 		return
 	}
 	if btn&tcell.WheelDown != 0 {
+		if a.hitMap.TabBar.Contains(mx, my) {
+			a.cycleTab(1)
+			return
+		}
 		a.handleWheel(mx, my, scrollLines)
 		return
 	}
@@ -573,12 +739,24 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) {
 		return
 	}
 
-	// 경계선 클릭 시 드래그 시작 ([1] Findings, [2] Packages, [4] History & Diff)
-	if a.hitMap.SplitBorderX >= 0 &&
-		my >= a.hitMap.SplitArea.Y && my < a.hitMap.SplitArea.Y+a.hitMap.SplitArea.H &&
-		mx >= a.hitMap.SplitBorderX-1 && mx <= a.hitMap.SplitBorderX+1 {
+	// 경계선 클릭 시 드래그 시작, 더블클릭 시 기본 비율 복원 ([1] Findings, [2] Packages, [4] History & Diff)
+	if a.splitBorderHit(mx, my) {
+		now := ev.When()
+		if now.IsZero() {
+			now = time.Now()
+		}
+		isDouble := a.splitClickReleased && !a.lastSplitClickAt.IsZero() && now.Sub(a.lastSplitClickAt) <= doubleClickThreshold
+		a.splitClickReleased = false
+		if isDouble {
+			a.lastSplitClickAt = time.Time{}
+			a.resetSplitRatio()
+			return
+		}
+		a.lastSplitClickAt = now
 		a.draggingSplit = true
 		a.state.DraggingSplit = true
+		a.state.HoverSplit = false
+		a.dragGrabDX = clampInt(mx-a.hitMap.SplitBorderX, -1, 1)
 		return
 	}
 
@@ -796,6 +974,9 @@ func (a *App) dispatchAction(ctx context.Context, act input.Action) bool {
 		} else if a.state.ActiveTab == ui.TabHistory && a.state.BaselineID != "" {
 			a.state.BaselineID = ""
 			a.setToast("Diff 기준(★ Old) 스냅샷 지정이 해제되었습니다.", false)
+		} else if a.state.Maximized {
+			a.state.Maximized = false
+			a.state.HoverSplit = false
 		} else {
 			a.state.FocusRight = false
 		}
@@ -803,6 +984,14 @@ func (a *App) dispatchAction(ctx context.Context, act input.Action) bool {
 		a.adjustSplitRatio(-0.03)
 	case input.ActionResizeRight:
 		a.adjustSplitRatio(0.03)
+	case input.ActionResetSplit:
+		a.resetSplitRatio()
+	case input.ActionToggleMaximize:
+		a.toggleMaximize()
+	case input.ActionTabNext:
+		a.cycleTab(1)
+	case input.ActionTabPrev:
+		a.cycleTab(-1)
 	case input.ActionTab1:
 		a.switchTab(ui.TabFindings)
 	case input.ActionTab2:
@@ -869,6 +1058,7 @@ func (a *App) dispatchAction(ctx context.Context, act input.Action) bool {
 			a.setToast("조회 모드 전환: 오프라인 (로컬 전용)", false)
 		}
 	case input.ActionSettings:
+		a.flushSplitSave() // 대기 중인 패널 폭 저장을 먼저 반영해 설정 사본이 최신이 되도록 함
 		a.state.ConfigCopy = a.cfgMgr.Get()
 		a.state.SettingsField = 0
 		a.state.Modal = ui.ModalSettings
@@ -975,7 +1165,11 @@ func (a *App) handleModalKey(ev *tcell.EventKey) bool {
 		case tcell.KeyRight:
 			a.adjustSetting(1)
 		case tcell.KeyEnter:
+			a.flushSplitSave()
 			cfg := a.state.ConfigCopy
+			// 모달에서 편집하지 않는 항목(패널 폭 비율·커서 모양)은 현재 값을 유지해, 모달을 연 뒤 바뀐 값이 되돌아가지 않게 합니다.
+			cur := a.cfgMgr.Get()
+			cfg.SplitRatio, cfg.SplitRatios, cfg.PointerShape = cur.SplitRatio, cur.SplitRatios, cur.PointerShape
 			a.cfgMgr.Update(func(c *config.Config) { *c = cfg })
 			a.state.Theme = ui.ResolveTheme(cfg.Theme)
 			if err := a.cfgMgr.Save(); err != nil {
@@ -1388,13 +1582,21 @@ func (a *App) submitNewAuditTarget(ctx context.Context) {
 }
 
 func (a *App) adjustSplitRatio(delta float64) {
-	if a.state.ActiveTab != ui.TabFindings && a.state.ActiveTab != ui.TabPackages && a.state.ActiveTab != ui.TabHistory {
+	if !isSplitTab(a.state.ActiveTab) {
 		return
 	}
-	a.setSplitRatio(a.state.SplitRatio+delta, true)
+	if a.state.Maximized || a.hitMap.SplitBorderX < 0 {
+		a.setToast("최대화·단일 패널 상태에서는 폭을 조절할 수 없습니다 ([z]로 복원)", true)
+		return
+	}
+	a.setSplitRatio(a.state.SplitRatio + delta)
+	a.scheduleSplitSave()
+	a.setToast(fmt.Sprintf("패널 폭 비율: 좌 %d%% │ 우 %d%%", a.ratioPct(), 100-a.ratioPct()), false)
 }
 
-func (a *App) setSplitRatio(ratio float64, save bool) {
+// setSplitRatio는 현재 탭의 좌측 패널 폭 비율을 허용 범위로 보정해 반영하고 저장 대상으로 표시합니다.
+// 설정 파일에는 쓰지 않으며, 저장은 scheduleSplitSave(지연) 또는 flushSplitSave(즉시)가 담당합니다.
+func (a *App) setSplitRatio(ratio float64) {
 	if ratio < config.MinSplitRatio {
 		ratio = config.MinSplitRatio
 	}
@@ -1402,21 +1604,91 @@ func (a *App) setSplitRatio(ratio float64, save bool) {
 		ratio = config.MaxSplitRatio
 	}
 	a.state.SplitRatio = ratio
-	if save {
-		a.saveSplitRatio()
+	if tab := a.state.ActiveTab; isSplitTab(tab) {
+		a.tabRatios[tab] = ratio
+		a.ratioDirty[tab] = true
 	}
 }
 
-func (a *App) saveSplitRatio() {
-	ratio := a.state.SplitRatio
-	a.cfgMgr.Update(func(c *config.Config) {
-		c.SplitRatio = ratio
-	})
-	if err := a.cfgMgr.Save(); err != nil {
-		a.setToast(fmt.Sprintf("패널 폭 비율: %d%% (설정 저장 실패: %v)", int(ratio*100+0.5), err), true)
+// resetSplitRatio는 현재 탭의 패널 폭을 기본값(45%)으로 되돌리고 바로 저장합니다.
+func (a *App) resetSplitRatio() {
+	if !isSplitTab(a.state.ActiveTab) {
 		return
 	}
-	a.setToast(fmt.Sprintf("패널 폭 비율 조정됨: 좌측 %d%% / 우측 %d%%", int(ratio*100+0.5), 100-int(ratio*100+0.5)), false)
+	def := config.DefaultSplitRatio // 상수식 반올림 불가를 피하려고 변수로 받음
+	a.setSplitRatio(def)
+	a.flushSplitSave()
+	a.setToast(fmt.Sprintf("패널 폭을 기본값(%d%%)으로 되돌렸습니다", int(def*100+0.5)), false)
+}
+
+// scheduleSplitSave는 마지막 입력 후 splitSaveDelay가 지나면 저장되도록 예약합니다 (디바운스).
+func (a *App) scheduleSplitSave() {
+	a.splitSaveAt = time.Now().Add(splitSaveDelay)
+}
+
+// flushSplitSaveIfDue는 예약된 저장 시각이 지났으면 저장하고 true(화면 갱신 필요)를 반환합니다.
+func (a *App) flushSplitSaveIfDue(now time.Time) bool {
+	if a.splitSaveAt.IsZero() || now.Before(a.splitSaveAt) {
+		return false
+	}
+	return a.flushSplitSave()
+}
+
+// flushSplitSave는 저장되지 않은 탭별 패널 폭 비율을 config.json의 split_ratios에 즉시 저장합니다.
+// 저장에 실패하면 오류 토스트를 띄우고 true를 반환합니다.
+func (a *App) flushSplitSave() (toasted bool) {
+	a.splitSaveAt = time.Time{}
+	if len(a.ratioDirty) == 0 {
+		return false
+	}
+	ratios := make(map[string]float64, len(a.ratioDirty))
+	for tab := range a.ratioDirty {
+		ratios[splitKey(tab)] = a.tabRatios[tab]
+	}
+	a.ratioDirty = make(map[ui.TabID]bool)
+	a.cfgMgr.Update(func(c *config.Config) {
+		if c.SplitRatios == nil {
+			c.SplitRatios = make(map[string]float64, len(ratios))
+		}
+		for k, v := range ratios {
+			c.SplitRatios[k] = v
+		}
+	})
+	if err := a.cfgMgr.Save(); err != nil {
+		a.setToast(fmt.Sprintf("패널 폭 설정 저장 실패: %v", err), true)
+		return true
+	}
+	return false
+}
+
+// ratioPct는 현재 설정 비율(%)을, splitPct는 마지막 렌더링에서 실제로 적용된 좌측 폭(%)을 반환합니다.
+func (a *App) ratioPct() int { return int(a.state.SplitRatio*100 + 0.5) }
+
+func (a *App) splitPct() int {
+	hm := a.hitMap
+	if hm.SplitBorderX < 0 || hm.SplitArea.W <= 0 {
+		return a.ratioPct()
+	}
+	return int(float64(hm.SplitBorderX-hm.SplitArea.X)*100/float64(hm.SplitArea.W) + 0.5)
+}
+
+// toggleMaximize는 포커스된 패널을 전체 폭으로 펼치거나 되돌립니다 ([1] [2] [4] 탭).
+func (a *App) toggleMaximize() {
+	if !isSplitTab(a.state.ActiveTab) {
+		a.setToast("패널 최대화는 [1] [2] [4] 탭에서 사용할 수 있습니다.", true)
+		return
+	}
+	a.state.Maximized = !a.state.Maximized
+	a.state.HoverSplit = false
+	if a.state.Maximized {
+		side := "좌측 목록"
+		if a.state.FocusRight {
+			side = "우측 상세"
+		}
+		a.setToast(fmt.Sprintf("%s 패널 최대화 — [z]/[Esc] 복원, [Tab] 좌우 전환", side), false)
+	} else {
+		a.setToast("패널 최대화를 해제했습니다.", false)
+	}
 }
 
 func (a *App) handleTabEnter(ctx context.Context) {
@@ -1440,7 +1712,7 @@ func (a *App) openSelectedHistorySnapshot() {
 	}
 	a.state.Report = rep
 	a.currentPath = p
-	a.state.ActiveTab = ui.TabFindings
+	a.switchTab(ui.TabFindings)
 	a.state.FindingCursor = 0
 	a.state.FindingScroll = 0
 	a.state.DetailScroll = 0
@@ -2006,9 +2278,30 @@ func (a *App) jumpToDefaultExportDir() {
 	a.loadFileBrowserDir(resolveExistingDir(defDir))
 }
 
+// cycleTab은 탭을 이전(-1)·다음(+1)으로 순환 이동합니다 (양 끝에서 반대편으로 이어짐).
+func (a *App) cycleTab(delta int) {
+	const tabCount = 5
+	next := (int(a.state.ActiveTab) + delta%tabCount + tabCount) % tabCount
+	a.switchTab(ui.TabID(next))
+}
+
+// switchTab은 활성 탭을 바꾸되, 떠나는 탭의 포커스·최대화·폭 비율을 기억하고
+// 들어가는 탭에서는 기억해 둔 값을 복원합니다 (기본값: 좌측 포커스, 최대화 해제).
 func (a *App) switchTab(tab ui.TabID) {
+	prev := a.state.ActiveTab
+	a.tabFocus[prev] = a.state.FocusRight
+	a.tabMaximized[prev] = a.state.Maximized
+	if isSplitTab(prev) {
+		a.tabRatios[prev] = a.state.SplitRatio
+	}
+
 	a.state.ActiveTab = tab
-	a.state.FocusRight = false
+	a.state.FocusRight = a.tabFocus[tab]
+	a.state.Maximized = a.tabMaximized[tab]
+	if r, ok := a.tabRatios[tab]; ok {
+		a.state.SplitRatio = r
+	}
+	a.state.HoverSplit = false
 	if tab == ui.TabHistory {
 		a.reloadHistory()
 	} else if tab == ui.TabExport {

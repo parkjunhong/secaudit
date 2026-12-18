@@ -127,6 +127,7 @@ type HitRegion struct {
 type HitMap struct {
 	IssuesBadge        PanelRect
 	Tabs               []HitRegion
+	TabBar             PanelRect
 	Filters            []HitRegion
 	LeftPane           PanelRect
 	RightPane          PanelRect
@@ -199,6 +200,9 @@ type RenderState struct {
 	SpinnerFrame  int
 	CursorBlinkOn bool
 	DraggingSplit bool
+	HoverSplit    bool // 마우스가 패널 경계선 위에 있음
+	HoverTab      int  // 마우스가 올라간 탭 (1-based, 0=없음)
+	Maximized     bool // 포커스된 패널 최대화 ([z])
 	Toast         string
 	ToastIsError  bool
 	ScanProgress  ScanProgressState
@@ -284,6 +288,7 @@ func Render(screen tcell.Screen, st RenderState) HitMap {
 
 	hm.IssuesBadge = renderHeader(screen, w, st)
 	hm.Tabs = renderTabBar(screen, w, st)
+	hm.TabBar = PanelRect{X: 0, Y: 1, W: w, H: 1}
 
 	bodyRect := PanelRect{X: 0, Y: 2, W: w, H: h - 4}
 	switch st.ActiveTab {
@@ -299,7 +304,8 @@ func Render(screen tcell.Screen, st RenderState) HitMap {
 		renderExportTab(screen, bodyRect, st, &hm)
 	}
 
-	renderActionAndFooter(screen, w, h, st)
+	renderSplitDecor(screen, st, hm)
+	renderActionAndFooter(screen, w, h, st, splitHintText(st, hm))
 
 	if st.Modal != ModalNone {
 		hm.CursorVisible = false
@@ -371,44 +377,6 @@ func renderHeader(screen tcell.Screen, w int, st RenderState) PanelRect {
 	return PanelRect{X: issuesX, Y: 0, W: issuesW, H: 1}
 }
 
-func renderTabBar(screen tcell.Screen, w int, st RenderState) []HitRegion {
-	FillRect(screen, PanelRect{X: 0, Y: 1, W: w, H: 1}, st.Theme.ActionBar)
-
-	findCnt := 0
-	if st.Report != nil {
-		findCnt = len(st.Report.Findings)
-	}
-	findTabLabel := fmt.Sprintf(" [1] Findings (%d) ", findCnt)
-	if st.ScanProgress.Active {
-		frame := spinnerFrames[st.SpinnerFrame%len(spinnerFrames)]
-		findTabLabel = fmt.Sprintf(" [1] %s Scanning... ", frame)
-	}
-	labels := []string{
-		findTabLabel,
-		fmt.Sprintf(" [2] Packages (%d) ", len(st.Packages)),
-		" [3] New Audit ",
-		fmt.Sprintf(" [4] History & Diff (%d) ", len(st.HistoryEntries)),
-		" [5] Export ",
-	}
-
-	x := 1
-	regions := make([]HitRegion, 0, len(labels))
-	for i, lbl := range labels {
-		tw := DisplayWidth(lbl)
-		style := st.Theme.TabInactive
-		if TabID(i) == st.ActiveTab {
-			style = st.Theme.TabActive
-		}
-		DrawString(screen, x, 1, lbl, style)
-		regions = append(regions, HitRegion{
-			Rect: PanelRect{X: x, Y: 1, W: tw, H: 1},
-			ID:   i,
-		})
-		x += tw + 1
-	}
-	return regions
-}
-
 func renderFindingsTab(screen tcell.Screen, area PanelRect, st RenderState, hm *HitMap) {
 	// 상단 1줄: 상태 필터바 + 검색 + 정렬
 	filterBar := PanelRect{X: area.X, Y: area.Y, W: area.W, H: 1}
@@ -478,14 +446,14 @@ func renderFindingsTab(screen tcell.Screen, area PanelRect, st RenderState, hm *
 	if paneH < 5 {
 		return
 	}
-	leftW, rightW := calcSplitWidths(area.W, st.SplitRatio)
-
-	leftRect := PanelRect{X: area.X, Y: paneY, W: leftW, H: paneH}
-	rightRect := PanelRect{X: area.X + leftW, Y: paneY, W: rightW, H: paneH}
+	paneArea := PanelRect{X: area.X, Y: paneY, W: area.W, H: paneH}
+	lay := computeSplitLayout(paneArea, st)
+	leftRect, rightRect := lay.Left, lay.Right
 	hm.LeftPane = leftRect
 	hm.RightPane = rightRect
-	hm.SplitArea = PanelRect{X: area.X, Y: paneY, W: area.W, H: paneH}
-	hm.SplitBorderX = leftRect.X + leftRect.W
+	hm.SplitArea = paneArea
+	hm.SplitBorderX = lay.BorderX
+	suffix := lay.titleSuffix()
 
 	leftBorder := st.Theme.Border
 	rightBorder := st.Theme.Border
@@ -508,15 +476,31 @@ func renderFindingsTab(screen tcell.Screen, area PanelRect, st RenderState, hm *
 			}
 		}
 		leftTitle := fmt.Sprintf("%s 스캔 진행 중... (%.1fs)", frame, elapsed)
-		DrawBox(screen, leftRect, st.Theme.StatusWarn, leftTitle, st.Theme.StatusWarn)
-		DrawBox(screen, rightRect, st.Theme.Accent, "실시간 감사 컨텍스트 (Read-Only)", st.Theme.Accent)
-		renderScanProgressLeft(screen, leftRect, st, elapsed)
-		renderScanProgressRight(screen, rightRect, st)
+		if lay.ShowLeft {
+			DrawBox(screen, leftRect, st.Theme.StatusWarn, paneTitle(leftTitle, suffix, leftRect.W), st.Theme.StatusWarn)
+			renderScanProgressLeft(screen, leftRect, st, elapsed)
+		}
+		if lay.ShowRight {
+			DrawBox(screen, rightRect, st.Theme.Accent, paneTitle("실시간 감사 컨텍스트 (Read-Only)", suffix, rightRect.W), st.Theme.Accent)
+			renderScanProgressRight(screen, rightRect, st)
+		}
 		return
 	}
 
-	DrawBox(screen, leftRect, leftBorder, fmt.Sprintf("취약점 목록 (%d)", len(st.FilteredIndices)), leftBorder)
-	DrawBox(screen, rightRect, rightBorder, "상세 분석 · 체인지로그 증적 · 조치 가이드", rightBorder)
+	if lay.ShowLeft {
+		renderFindingsLeft(screen, leftRect, leftBorder, suffix, st, hm)
+	}
+	if lay.ShowRight {
+		DrawBox(screen, rightRect, rightBorder, paneTitle("상세 분석 · 체인지로그 증적 · 조치 가이드", suffix, rightRect.W), rightBorder)
+		// 우측 상세 패널
+		renderFindingDetail(screen, rightRect, st, hm)
+		drawPanelFooter(screen, rightRect, "[↑↓/휠]스크롤 [n]소견편집 [c]조치명령복사 [s]저장 [e]내보내기", st.Theme)
+	}
+}
+
+// renderFindingsLeft는 [1] Findings 좌측 '취약점 목록' 패널을 그립니다.
+func renderFindingsLeft(screen tcell.Screen, leftRect PanelRect, leftBorder tcell.Style, suffix string, st RenderState, hm *HitMap) {
+	DrawBox(screen, leftRect, leftBorder, paneTitle(fmt.Sprintf("취약점 목록 (%d)", len(st.FilteredIndices)), suffix, leftRect.W), leftBorder)
 
 	// 좌측 테이블 헤더
 	innerW := leftRect.W - 2
@@ -562,10 +546,6 @@ func renderFindingsTab(screen tcell.Screen, area PanelRect, st RenderState, hm *
 		}
 	}
 	drawPanelFooter(screen, leftRect, "[↑↓]이동 [f]필터 [/]검색 [o]정렬 [n]소견 [c]복사 [r]스캔", st.Theme)
-
-	// 우측 상세 패널
-	renderFindingDetail(screen, rightRect, st, hm)
-	drawPanelFooter(screen, rightRect, "[↑↓/휠]스크롤 [n]소견편집 [c]조치명령복사 [s]저장 [e]내보내기", st.Theme)
 }
 
 func renderCleanEmptyLeft(screen tcell.Screen, rect PanelRect, st RenderState) {
@@ -869,7 +849,7 @@ func renderFindingDetail(screen tcell.Screen, rect PanelRect, st RenderState, hm
 	}
 	var lines []detailLine
 	addWrapped := func(prefix, text string, style tcell.Style, hl bool) {
-		wrapped := WrapText(prefix+text, innerW)
+		wrapped := WrapTextCached(prefix+text, innerW)
 		for _, wl := range wrapped {
 			lines = append(lines, detailLine{text: wl, style: style, hlCVE: hl})
 		}
@@ -905,7 +885,7 @@ func renderFindingDetail(screen tcell.Screen, rect PanelRect, st RenderState, hm
 	lines = append(lines, detailLine{text: "🔒 체인지로그 / 패치 증적:", style: st.Theme.ColHeader})
 	if len(f.ChangelogBlocks) > 0 {
 		for _, blk := range f.ChangelogBlocks {
-			for _, bl := range WrapText(strings.TrimRight(blk, "\n"), innerW-2) {
+			for _, bl := range WrapTextCached(strings.TrimRight(blk, "\n"), innerW-2) {
 				lines = append(lines, detailLine{text: "  " + bl, style: st.Theme.Base, hlCVE: true})
 			}
 		}
@@ -985,13 +965,14 @@ func renderPackagesTab(screen tcell.Screen, area PanelRect, st RenderState, hm *
 	if paneH < 5 {
 		return
 	}
-	leftW, rightW := calcSplitWidths(area.W, st.SplitRatio)
-	leftRect := PanelRect{X: area.X, Y: paneY, W: leftW, H: paneH}
-	rightRect := PanelRect{X: area.X + leftW, Y: paneY, W: rightW, H: paneH}
+	paneArea := PanelRect{X: area.X, Y: paneY, W: area.W, H: paneH}
+	lay := computeSplitLayout(paneArea, st)
+	leftRect, rightRect := lay.Left, lay.Right
 	hm.LeftPane = leftRect
 	hm.RightPane = rightRect
-	hm.SplitArea = PanelRect{X: area.X, Y: paneY, W: area.W, H: paneH}
-	hm.SplitBorderX = leftRect.X + leftRect.W
+	hm.SplitArea = paneArea
+	hm.SplitBorderX = lay.BorderX
+	suffix := lay.titleSuffix()
 
 	lb, rb := st.Theme.BorderFocus, st.Theme.Border
 	if st.DraggingSplit {
@@ -999,12 +980,22 @@ func renderPackagesTab(screen tcell.Screen, area PanelRect, st RenderState, hm *
 	} else if st.FocusRight {
 		lb, rb = st.Theme.Border, st.Theme.BorderFocus
 	}
-	DrawBox(screen, leftRect, lb, "패키지 목록 ([Enter] 체인지로그 조회)", lb)
-	clTitle := "체인지로그 미리보기"
-	if st.PkgChangelogPkg != "" {
-		clTitle = "체인지로그: " + st.PkgChangelogPkg
+	if lay.ShowLeft {
+		renderPackagesLeft(screen, leftRect, lb, suffix, st, hm)
 	}
-	DrawBox(screen, rightRect, rb, clTitle, rb)
+	if lay.ShowRight {
+		clTitle := "체인지로그 미리보기"
+		if st.PkgChangelogPkg != "" {
+			clTitle = "체인지로그: " + st.PkgChangelogPkg
+		}
+		DrawBox(screen, rightRect, rb, paneTitle(clTitle, suffix, rightRect.W), rb)
+		renderPackagesRight(screen, rightRect, st, hm)
+	}
+}
+
+// renderPackagesLeft는 [2] Packages 좌측 '패키지 목록' 패널을 그립니다.
+func renderPackagesLeft(screen tcell.Screen, leftRect PanelRect, lb tcell.Style, suffix string, st RenderState, hm *HitMap) {
+	DrawBox(screen, leftRect, lb, paneTitle("패키지 목록 ([Enter] 체인지로그 조회)", suffix, leftRect.W), lb)
 
 	// 좌측 A-Z 알파벳 인덱스 레일 (실제 존재하는 첫 글자만 표시)
 	alphaIdx := buildPackageAlphaIndex(st.Packages)
@@ -1088,14 +1079,17 @@ func renderPackagesTab(screen tcell.Screen, area PanelRect, st RenderState, hm *
 		}
 	}
 	drawPanelFooter(screen, leftRect, "[클릭 A-Z]인덱스점프 [↑↓]이동 [/]검색 [Enter]체인지로그 [c]복사", st.Theme)
+}
 
+// renderPackagesRight는 [2] Packages 우측 '체인지로그' 본문을 그립니다 (박스는 호출자가 그립니다).
+func renderPackagesRight(screen tcell.Screen, rightRect PanelRect, st RenderState, hm *HitMap) {
 	rInnerW := rightRect.W - 4
 	rInnerH := rightRect.H - 3
 	if st.PkgChangelog == "" {
 		DrawString(screen, rightRect.X+2, rightRect.Y+2, "패키지를 선택하고 [Enter]를 누르면 체인지로그를 표시합니다.", st.Theme.Dim)
 		hm.MaxPkgDetailScroll = 0
 	} else {
-		lines := WrapText(st.PkgChangelog, rInnerW)
+		lines := WrapTextCached(st.PkgChangelog, rInnerW)
 		maxSc := maxInt(0, len(lines)-rInnerH)
 		hm.MaxPkgDetailScroll = maxSc
 		sc := st.PkgDetailScroll
@@ -1193,13 +1187,13 @@ func renderHistoryTab(screen tcell.Screen, area PanelRect, st RenderState, hm *H
 	if area.H < 6 {
 		return
 	}
-	leftW, rightW := calcSplitWidths(area.W, st.SplitRatio)
-	leftRect := PanelRect{X: area.X, Y: area.Y, W: leftW, H: area.H}
-	rightRect := PanelRect{X: area.X + leftW, Y: area.Y, W: rightW, H: area.H}
+	lay := computeSplitLayout(area, st)
+	leftRect, rightRect := lay.Left, lay.Right
 	hm.LeftPane = leftRect
 	hm.RightPane = rightRect
 	hm.SplitArea = area
-	hm.SplitBorderX = leftRect.X + leftRect.W
+	hm.SplitBorderX = lay.BorderX
+	suffix := lay.titleSuffix()
 
 	lb, rb := st.Theme.BorderFocus, st.Theme.Border
 	if st.DraggingSplit {
@@ -1207,8 +1201,18 @@ func renderHistoryTab(screen tcell.Screen, area PanelRect, st RenderState, hm *H
 	} else if st.FocusRight {
 		lb, rb = st.Theme.Border, st.Theme.BorderFocus
 	}
-	DrawBox(screen, leftRect, lb, "감사 이력 스냅샷", lb)
-	DrawBox(screen, rightRect, rb, "시점 간 Diff 비교 결과 (+신규 / -해결 / =지속)", rb)
+	if lay.ShowLeft {
+		renderHistoryLeft(screen, leftRect, lb, suffix, st, hm)
+	}
+	if lay.ShowRight {
+		DrawBox(screen, rightRect, rb, paneTitle("시점 간 Diff 비교 결과 (+신규 / -해결 / =지속)", suffix, rightRect.W), rb)
+		renderHistoryDiff(screen, rightRect, st, hm)
+	}
+}
+
+// renderHistoryLeft는 [4] History & Diff 좌측 '감사 이력 스냅샷' 패널을 그립니다.
+func renderHistoryLeft(screen tcell.Screen, leftRect PanelRect, lb tcell.Style, suffix string, st RenderState, hm *HitMap) {
+	DrawBox(screen, leftRect, lb, paneTitle("감사 이력 스냅샷", suffix, leftRect.W), lb)
 
 	innerW := leftRect.W - 2
 	// ★ 별표 범례 고정 표시
@@ -1259,7 +1263,10 @@ func renderHistoryTab(screen tcell.Screen, area PanelRect, st RenderState, hm *H
 		}
 	}
 	drawPanelFooter(screen, leftRect, "[Enter/더블클릭]스냅샷열기 [b]기준(★)지정/해제 [d]비교 [x]삭제", st.Theme)
+}
 
+// renderHistoryDiff는 [4] History & Diff 우측 Diff 본문을 그립니다 (박스는 호출자가 그립니다).
+func renderHistoryDiff(screen tcell.Screen, rightRect PanelRect, st RenderState, hm *HitMap) {
 	// 우측 Diff 패널: 상단 3줄(Old/New 메타, 집계 요약, 구분선) 고정 + 취약점 목록만 스크롤
 	rInnerW := rightRect.W - 4
 	if st.DiffResult == nil {
@@ -1438,11 +1445,13 @@ func renderExportTab(screen tcell.Screen, area PanelRect, st RenderState, hm *Hi
 	drawPanelFooter(screen, area, "[클릭/←→]포맷·커서이동 [Ctrl+O]파일탐색기 [Tab]항목이동 [Enter]파일저장 [Esc]Findings복귀", st.Theme)
 }
 
-func renderActionAndFooter(screen tcell.Screen, w, h int, st RenderState) {
+func renderActionAndFooter(screen tcell.Screen, w, h int, st RenderState, splitHint string) {
 	// 하단 위 1줄: 토스트 또는 현재 보고서 요약 상태바
 	toastY := h - 2
 	FillRect(screen, PanelRect{X: 0, Y: toastY, W: w, H: 1}, st.Theme.ActionBar)
-	if st.Toast != "" {
+	if splitHint != "" {
+		DrawString(screen, 1, toastY, TruncateDisplay(" "+splitHint, w-2, "…"), splitDecorStyle(st))
+	} else if st.Toast != "" {
 		ts := st.Theme.StatusOK
 		if st.ToastIsError {
 			ts = st.Theme.StatusErr
@@ -1468,7 +1477,7 @@ func renderActionAndFooter(screen tcell.Screen, w, h int, st RenderState) {
 		authorX = 0
 	}
 
-	hint := " [1-5]탭 [Tab]패널전환 [Shift+←→/경계드래그]패널폭 [F3]설정 [?]도움말 [q]종료"
+	hint := " [1-5/Shift+Tab]탭 [Tab]패널 [z]최대화 [Shift+←→/드래그]폭 [=]45% [F3]설정 [?]도움말 [q]종료"
 	DrawString(screen, 0, footerY, TruncateDisplay(hint, authorX-1, "…"), st.Theme.Footer)
 	DrawString(screen, authorX, footerY, authorBadge, st.Theme.FooterAuthor)
 }
@@ -1552,8 +1561,10 @@ func renderModal(screen tcell.Screen, w, h int, st RenderState, hm *HitMap) {
 		DrawBox(screen, rect, st.Theme.BorderFocus, "❓ secaudit TUI 단축키 및 사용 안내", st.Theme.BorderFocus)
 		helpLines := []string{
 			"1~5             : 탭 전환 (Findings / Packages / New Audit / History / Export)",
-			"Tab             : 좌측 목록 ↔ 우측 상세 패널 포커스 전환",
-			"Shift+←→ / [ ]  : 좌·우 패널 폭 조절 (경계선 마우스 드래그 지원, 자동 저장)",
+			"Shift+Tab/Ctrl+PgUp·PgDn : 이전 / 다음 탭 (탭 바 위 마우스 휠도 가능)",
+			"Tab             : 좌측 목록 ↔ 우측 상세 패널 포커스 전환 (탭별로 기억)",
+			"Shift+←→ / [ ]  : 좌·우 패널 폭 조절 (탭별 저장, 경계선 드래그 지원)",
+			"z / =           : 포커스 패널 최대화·복원 / 패널 폭 기본값(45%) 복원 (경계선 더블클릭)",
 			"↑↓ / j k / 휠   : 목록 이동 또는 상세·Diff 목록 스크롤",
 			"f / o / /       : [Findings] 상태 필터 / 정렬 순환 / 키워드 검색",
 			"n               : [Findings] 선택 항목 감사자 소견·예외 승인(Waiver) 편집",

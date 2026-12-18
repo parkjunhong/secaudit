@@ -96,3 +96,30 @@ func TestTranslateKey_NonLatinLayoutsAndCtrl(t *testing.T) {
 		t.Errorf("Ctrl+'ㅐ' in TranslateKey should be ActionNone, got %v", got.Action)
 	}
 }
+
+func TestTranslateKey_TabCycleMaximizeAndReset(t *testing.T) {
+	cases := []struct {
+		name string
+		ev   *tcell.EventKey
+		want Action
+	}{
+		{"Shift+Tab", tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModShift), ActionTabPrev},
+		{"Backtab", tcell.NewEventKey(tcell.KeyBacktab, 0, tcell.ModNone), ActionTabPrev},
+		{"Tab", tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone), ActionSwitchPane},
+		{"Ctrl+PgUp", tcell.NewEventKey(tcell.KeyPgUp, 0, tcell.ModCtrl), ActionTabPrev},
+		{"Ctrl+PgDn", tcell.NewEventKey(tcell.KeyPgDn, 0, tcell.ModCtrl), ActionTabNext},
+		{"PgUp", tcell.NewEventKey(tcell.KeyPgUp, 0, tcell.ModNone), ActionPageUp},
+		{"PgDn", tcell.NewEventKey(tcell.KeyPgDn, 0, tcell.ModNone), ActionPageDown},
+		{"z", tcell.NewEventKey(tcell.KeyRune, 'z', tcell.ModNone), ActionToggleMaximize},
+		{"Hangul ㅋ -> z", tcell.NewEventKey(tcell.KeyRune, 'ㅋ', tcell.ModNone), ActionToggleMaximize},
+		{"=", tcell.NewEventKey(tcell.KeyRune, '=', tcell.ModNone), ActionResetSplit},
+		{"Fullwidth ＝", tcell.NewEventKey(tcell.KeyRune, '＝', tcell.ModNone), ActionResetSplit},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := TranslateKey(tc.ev); got.Action != tc.want {
+				t.Errorf("%s -> %v, want %v", tc.name, got.Action, tc.want)
+			}
+		})
+	}
+}
