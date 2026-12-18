@@ -78,3 +78,57 @@ func TestResolveDefaultExportDirAndMigration(t *testing.T) {
 		t.Errorf("custom DefaultOutputDir = %q, want %q", got, customDir)
 	}
 }
+
+func TestConfig_SplitRatiosAndPointerShape(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+
+	// 기존(레거시) 설정: split_ratio만 있고 split_ratios/pointer_shape가 없는 파일은 기본값으로 이어받아야 함
+	legacy := `{"schema_version":1,"split_ratio":0.6}`
+	if err := os.WriteFile(cfgPath, []byte(legacy), 0o600); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	mgr := NewManager(cfgPath)
+	got := mgr.Get()
+	for _, key := range []string{SplitKeyFindings, SplitKeyPackages, SplitKeyHistory} {
+		if r := got.SplitRatioFor(key); r != 0.6 {
+			t.Errorf("SplitRatioFor(%q) = %v, want 0.6 (legacy split_ratio 상속)", key, r)
+		}
+	}
+	if got.PointerShape != PointerShapeAuto {
+		t.Errorf("PointerShape = %q, want %q", got.PointerShape, PointerShapeAuto)
+	}
+
+	// 탭별 값 저장 → 재로드, 잘못된 키/범위 값은 제거, 다른 탭은 기본값 유지
+	mgr.Update(func(c *Config) {
+		c.SplitRatios = map[string]float64{
+			SplitKeyPackages: 0.3,
+			SplitKeyHistory:  0.99, // 범위 초과 → 제거
+			"unknown":        0.5,  // 허용되지 않는 키 → 제거
+		}
+		c.PointerShape = "OFF"
+	})
+	if err := mgr.Save(); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	re := NewManager(cfgPath).Get()
+	if r := re.SplitRatioFor(SplitKeyPackages); r != 0.3 {
+		t.Errorf("packages ratio = %v, want 0.3", r)
+	}
+	if r := re.SplitRatioFor(SplitKeyHistory); r != 0.6 {
+		t.Errorf("history ratio = %v, want 0.6 (잘못된 값 제거 후 기본값)", r)
+	}
+	if _, ok := re.SplitRatios["unknown"]; ok {
+		t.Error("unknown split key should be dropped")
+	}
+	if re.PointerShape != PointerShapeOff {
+		t.Errorf("PointerShape = %q, want %q", re.PointerShape, PointerShapeOff)
+	}
+
+	// Get()이 반환한 맵을 수정해도 Manager 내부 설정에 영향을 주지 않아야 함
+	snap := mgr.Get()
+	snap.SplitRatios[SplitKeyPackages] = 0.7
+	if r := mgr.Get().SplitRatioFor(SplitKeyPackages); r != 0.3 {
+		t.Errorf("Get() snapshot mutation leaked into manager: %v", r)
+	}
+}
