@@ -1,4 +1,4 @@
-.TH SECAUDIT 1 "2026-12-18" "secaudit dev" "User Commands"
+.TH SECAUDIT 1 "2026-12-23" "secaudit dev" "User Commands"
 .SH NAME
 secaudit \- OS 패키지·보안 권고(USN/DSA/RHSA 등) 패치 감사 및 Interactive TUI 보안 점검 도구
 .SH SYNOPSIS
@@ -55,6 +55,21 @@ Headless 점검 결과를 로컬 이력 저장소에 SHA-256 무결성과 함께
 .TP
 .B \-\-offline
 폐쇄망 환경에서 외부 API 접속을 차단하고 로컬 캐시·체인지로그만 검사합니다.
+.TP
+.B \-\-check-restart
+패치 적용 후 미재시작 프로세스 및 커널 재부팅 필요 여부를 함께 점검합니다.
+.TP
+.B \-\-db-sync
+공식 피드(CISA KEV, FIRST EPSS, 벤더 보안 트래커)로부터 로컬 오프라인 DB를 동기화합니다.
+.TP
+.BI \-\-db-export " <파일>"
+폐쇄망 반입용 오프라인 취약점 DB 번들(.tar.gz + .sha256)을 생성합니다.
+.TP
+.BI \-\-db-import " <파일>"
+오프라인 취약점 DB 번들을 SHA-256 검증 후 로컬에 원자적으로 등록합니다.
+.TP
+.BI \-\-db-path " <경로>"
+사용자 지정 오프라인 취약점 DB 디렉토리 경로를 사용합니다.
 .TP
 .BI \-\-workers " <N>"
 병렬 원격 권고 조회 워커 수를 지정합니다 (1~16, 기본값: 4).

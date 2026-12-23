@@ -18,14 +18,17 @@ import (
 	"time"
 
 	"github.com/parkjunhong/secaudit/src/internal/advisory"
+	"github.com/parkjunhong/secaudit/src/internal/offlinedb"
+	"github.com/parkjunhong/secaudit/src/internal/risk"
+	"github.com/parkjunhong/secaudit/src/internal/runtimecheck"
 	"github.com/parkjunhong/secaudit/src/internal/sysenv"
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.17.1"
+const FileVersion = "2026.12.23.1"
 
-// SchemaVersion은 AuditReport JSON 스키마 버전입니다.
-const SchemaVersion = "1.0"
+// SchemaVersion은 AuditReport JSON 스키마 버전입니다 (v1.0 보고서와 역방향 호환).
+const SchemaVersion = "1.1"
 
 // AuditModule은 향후 OS 보안 컴플라이언스(KISA/CIS 등) 점검 모듈을 플러그인으로 결합하기 위한 확장 인터페이스입니다.
 type AuditModule interface {
@@ -36,17 +39,18 @@ type AuditModule interface {
 
 // ReportMetadata는 점검 시점, 호스트, 실행자, 실행 모드 등의 감사 증적 메타데이터입니다.
 type ReportMetadata struct {
-	ReportID       string        `json:"report_id"`
-	SchemaVersion  string        `json:"schema_version"`
-	ToolVersion    string        `json:"tool_version"`
-	ScannedAt      time.Time     `json:"scanned_at"`
-	Hostname       string        `json:"hostname"`
-	OSInfo         sysenv.OSInfo `json:"os_info"`
-	Mode           string        `json:"mode"` // online | offline
-	ScanType       string        `json:"scan_type"`
-	TargetPackages []string      `json:"target_packages,omitempty"`
-	OSSNumbers     []string      `json:"oss_numbers,omitempty"`
-	DurationMS     int64         `json:"duration_ms"`
+	ReportID       string                `json:"report_id"`
+	SchemaVersion  string                `json:"schema_version"`
+	ToolVersion    string                `json:"tool_version"`
+	ScannedAt      time.Time             `json:"scanned_at"`
+	Hostname       string                `json:"hostname"`
+	OSInfo         sysenv.OSInfo         `json:"os_info"`
+	Mode           string                `json:"mode"` // online | offline
+	ScanType       string                `json:"scan_type"`
+	TargetPackages []string              `json:"target_packages,omitempty"`
+	OSSNumbers     []string              `json:"oss_numbers,omitempty"`
+	DurationMS     int64                 `json:"duration_ms"`
+	OfflineDB      *offlinedb.StatusMeta `json:"offline_db,omitempty"`
 }
 
 // ReportSummary는 판정 상태별 및 심각도별 집계 통계입니다.
@@ -64,6 +68,11 @@ type ReportSummary struct {
 	Medium   int `json:"medium"`
 	Low      int `json:"low"`
 	Unknown  int `json:"unknown"`
+
+	KEVCount       int  `json:"kev_count,omitempty"`
+	P0Count        int  `json:"p0_count,omitempty"`
+	RestartCount   int  `json:"restart_count,omitempty"`
+	RebootRequired bool `json:"reboot_required,omitempty"`
 }
 
 // Waiver는 감사자 소견 및 예외 승인 정보를 저장합니다.
@@ -96,6 +105,7 @@ type Finding struct {
 	ReferenceURL     string                 `json:"reference_url,omitempty"`
 	UnrelatedToPkg   bool                   `json:"unrelated_to_pkg,omitempty"`
 	Waiver           *Waiver                `json:"waiver,omitempty"`
+	Risk             *risk.Info             `json:"risk,omitempty"`
 }
 
 // ChangelogEvidence는 패키지별 체인지로그 블록 추출 결과입니다.
@@ -120,6 +130,7 @@ type AuditReport struct {
 	Packages          []sysenv.PackageInfo `json:"packages,omitempty"`
 	Findings          []Finding            `json:"findings"`
 	ChangelogEvidence []ChangelogEvidence  `json:"changelog_evidence,omitempty"`
+	RestartStatus     *runtimecheck.Result `json:"restart_status,omitempty"`
 	Integrity         ReportIntegrity      `json:"integrity"`
 }
 
@@ -155,6 +166,19 @@ func (r *AuditReport) RecalculateSummary() {
 		default:
 			s.Unknown++
 		}
+
+		if f.Risk != nil {
+			if f.Risk.KEV {
+				s.KEVCount++
+			}
+			if f.Risk.Priority == "P0" {
+				s.P0Count++
+			}
+		}
+	}
+	if r.RestartStatus != nil {
+		s.RestartCount = len(r.RestartStatus.Processes)
+		s.RebootRequired = r.RestartStatus.Kernel.RebootRequired
 	}
 	r.Summary = s
 }

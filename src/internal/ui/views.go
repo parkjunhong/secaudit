@@ -70,6 +70,7 @@ const (
 	FilterWaived
 	FilterNotAffected
 	FilterCheck
+	FilterKEV
 )
 
 // FilterLabel은 필터 모드에 대응하는 표시 라벨을 반환합니다.
@@ -87,6 +88,8 @@ func FilterLabel(f FilterMode) string {
 		return "➖ N/A"
 	case FilterCheck:
 		return "❓ Check"
+	case FilterKEV:
+		return "🔥 KEV"
 	default:
 		return "All"
 	}
@@ -98,6 +101,7 @@ type SortMode int
 // 정렬 기준 상수입니다.
 const (
 	SortStatusSeverity SortMode = iota
+	SortRiskScore
 	SortSeverity
 	SortPackage
 	SortAdvisory
@@ -106,6 +110,8 @@ const (
 // SortLabel은 정렬 모드 라벨을 반환합니다.
 func SortLabel(s SortMode) string {
 	switch s {
+	case SortRiskScore:
+		return "위험도순"
 	case SortSeverity:
 		return "심각도순"
 	case SortPackage:
@@ -367,7 +373,16 @@ func renderHeader(screen tcell.Screen, w int, st RenderState) PanelRect {
 		frame := spinnerFrames[st.SpinnerFrame%len(spinnerFrames)]
 		tail = fmt.Sprintf(" │ %s %s", frame, st.BusyMessage)
 	} else {
-		tail = fmt.Sprintf(" │ %s │ %s │ %s", osDesc, mode, clock)
+		extra := ""
+		if st.Report != nil {
+			if st.Report.Metadata.OfflineDB != nil && st.Report.Metadata.OfflineDB.Stale {
+				extra += fmt.Sprintf(" │ ⚠DB:%dd", st.Report.Metadata.OfflineDB.AgeDays)
+			}
+			if st.Report.Summary.RebootRequired {
+				extra += " │ 🔄Reboot"
+			}
+		}
+		tail = fmt.Sprintf(" │ %s │ %s%s │ %s", osDesc, mode, extra, clock)
 	}
 	if curX < issuesX-1 {
 		DrawString(screen, curX, 0, TruncateDisplay(tail, issuesX-1-curX, "…"), st.Theme.Header)
@@ -392,6 +407,7 @@ func renderFindingsTab(screen tcell.Screen, area PanelRect, st RenderState, hm *
 	}{
 		{FilterAll, fmt.Sprintf(" All:%d ", sum.Total)},
 		{FilterAction, fmt.Sprintf(" ⚠️ Action:%d ", sum.ActionRequired)},
+		{FilterKEV, fmt.Sprintf(" 🔥 KEV:%d ", sum.KEVCount)},
 		{FilterPending, fmt.Sprintf(" ⏳ Pending:%d ", sum.PendingVendor)},
 		{FilterResolved, fmt.Sprintf(" ✅ Resolved:%d ", sum.Resolved)},
 		{FilterWaived, fmt.Sprintf(" 🏷️ Waived:%d ", sum.Waived)},
@@ -775,6 +791,9 @@ func formatFindingRow(f audit.Finding, w int, selected bool) string {
 		pkg = "-"
 	}
 	sev := shortSeverity(f.Severity)
+	if f.Risk != nil && f.Risk.KEV {
+		sev = "KEV!"
+	}
 	stShort := advisory.StatusEmoji(f.Status) + " " + shortStatus(f.Status)
 	return TruncateDisplay(
 		prefix+PadDisplay(f.Advisory, idW)+" "+PadDisplay(pkg, pkgW)+" "+PadDisplay(sev, sevW)+" "+stShort,
@@ -865,6 +884,22 @@ func renderFindingDetail(screen tcell.Screen, rect PanelRect, st RenderState, hm
 		sevText = fmt.Sprintf("%s (CVSS %.1f)", sevText, f.CVSS)
 	}
 	addWrapped("심각도   : ", sevText, severityStyle(st.Theme, f.Severity), false)
+	if f.Risk != nil {
+		riskLine := fmt.Sprintf("%s (%.1f점, EPSS %.2f)", f.Risk.Priority, f.Risk.EffectiveScore, f.Risk.EPSS)
+		if f.Risk.KEV {
+			riskLine += " [KEV]"
+		}
+		if f.Risk.RuntimeExposed {
+			riskLine += " [실행중 노출]"
+		}
+		rStyle := st.Theme.Base
+		if f.Risk.KEV || f.Risk.Priority == "P0" {
+			rStyle = st.Theme.StatusErr
+		} else if f.Risk.Priority == "P1" {
+			rStyle = st.Theme.StatusWarn
+		}
+		addWrapped("실효 위험: ", riskLine, rStyle, false)
+	}
 	if f.Package != "" {
 		addWrapped("패키지   : ", f.Package, st.Theme.Base, false)
 	}

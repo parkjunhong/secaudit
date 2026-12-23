@@ -22,6 +22,7 @@ import (
 	"github.com/parkjunhong/secaudit/src/internal/changelog"
 	"github.com/parkjunhong/secaudit/src/internal/config"
 	"github.com/parkjunhong/secaudit/src/internal/history"
+	"github.com/parkjunhong/secaudit/src/internal/offlinedb"
 	"github.com/parkjunhong/secaudit/src/internal/report"
 	"github.com/parkjunhong/secaudit/src/internal/sysenv"
 )
@@ -133,9 +134,75 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 		workers = *opts.Workers
 	}
 	onlineMode := !opts.Offline
+	dbDir := cfg.OfflineDBDir
+	if opts.DBPath != "" {
+		dbDir = config.ExpandPath(opts.DBPath)
+	}
 	engine := audit.NewEngine(deps.runner, Version)
+	engine.DefaultDBDir = dbDir
 
-	debugLog(stderr, opts.Verbose, "config=%s history=%s online=%t workers=%d", cfgMgr.ConfigPath(), histDir, onlineMode, workers)
+	debugLog(stderr, opts.Verbose, "config=%s history=%s db=%s online=%t workers=%d", cfgMgr.ConfigPath(), histDir, dbDir, onlineMode, workers)
+
+	// 0) 오프라인 취약점 DB 관리 명령 (--db-sync / --db-export / --db-import)
+	if opts.DBSync {
+		if opts.Offline {
+			return &exitError{code: 1, err: fmt.Errorf("--db-sync 옵션은 --offline 모드와 함께 사용할 수 없습니다")}
+		}
+		spinner := NewStepSpinner(stderr, !opts.Verbose && deps.isStderrTTY != nil && deps.isStderrTTY())
+		spinner.Start("오프라인 취약점 DB 동기화 중")
+		m, sErr := offlinedb.Sync(ctx, dbDir, offlinedb.SyncOptions{
+			UserAgent:  "secaudit/" + Version,
+			OnProgress: spinner.UpdateLabel,
+		})
+		spinner.Clear()
+		if sErr != nil {
+			if _, wErr := fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m 오프라인 DB 동기화 실패: %v\n", sErr); wErr != nil {
+				return &exitError{code: 1, err: sErr}
+			}
+			return &exitError{code: 1, err: sErr}
+		}
+		if _, err := fmt.Fprintf(stdout, "오프라인 취약점 DB 동기화 완료 (%s)\n  - 소스: %v\n  - 레코드: %v\n", dbDir, m.Sources, m.RecordCounts); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		for _, w := range m.Warnings {
+			if _, err := fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m %s\n", w); err != nil {
+				return &exitError{code: 1, err: err}
+			}
+		}
+		return nil
+	}
+	if opts.DBImportPath != "" {
+		spinner := NewStepSpinner(stderr, !opts.Verbose && deps.isStderrTTY != nil && deps.isStderrTTY())
+		spinner.Start("오프라인 취약점 DB 번들 검증 및 등록 중")
+		m, iErr := offlinedb.NewStore(dbDir).ImportBundle(opts.DBImportPath)
+		spinner.Clear()
+		if iErr != nil {
+			if _, wErr := fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m 오프라인 DB 반입 실패: %v\n", iErr); wErr != nil {
+				return &exitError{code: 1, err: iErr}
+			}
+			return &exitError{code: 1, err: iErr}
+		}
+		if _, err := fmt.Fprintf(stdout, "오프라인 취약점 DB 반입 완료 (%s)\n  - 빌드 시각: %s\n  - 레코드: %v\n", dbDir, m.BuiltAt.Format("2006-01-02 15:04:05 UTC"), m.RecordCounts); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		return nil
+	}
+	if opts.DBExportPath != "" {
+		spinner := NewStepSpinner(stderr, !opts.Verbose && deps.isStderrTTY != nil && deps.isStderrTTY())
+		spinner.Start("오프라인 취약점 DB 번들 패키징 중")
+		sum, eErr := offlinedb.NewStore(dbDir).ExportBundle(opts.DBExportPath)
+		spinner.Clear()
+		if eErr != nil {
+			if _, wErr := fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m 오프라인 DB 번들 생성 실패: %v\n", eErr); wErr != nil {
+				return &exitError{code: 1, err: eErr}
+			}
+			return &exitError{code: 1, err: eErr}
+		}
+		if _, err := fmt.Fprintf(stdout, "오프라인 취약점 DB 번들 생성 완료: %s\n  - SHA-256: %s\n  - 체크섬 파일: %s.sha256\n", opts.DBExportPath, sum, opts.DBExportPath); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		return nil
+	}
 
 	// 1) --show-changelog 단독 모드 (기존 patch-info 100% 호환)
 	if opts.ShowChangelog {
@@ -255,6 +322,9 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 		Online:         onlineMode,
 		Verbose:        opts.Verbose,
 		MaxWorkers:     workers,
+		CheckRestart:   opts.CheckRestart,
+		DBPath:         dbDir,
+		DBStaleDays:    cfg.DBStaleDays,
 	}, func(pev audit.ProgressEvent) {
 		if pev.Label != "" {
 			spinner.UpdateLabel(pev.Label)

@@ -17,6 +17,7 @@ import (
 
 	"github.com/parkjunhong/secaudit/src/internal/advisory"
 	"github.com/parkjunhong/secaudit/src/internal/audit"
+	"github.com/parkjunhong/secaudit/src/internal/risk"
 	"github.com/parkjunhong/secaudit/src/internal/sysenv"
 )
 
@@ -62,6 +63,13 @@ func sampleReport(t *testing.T) *audit.AuditReport {
 				CVEs:             []string{"CVE-2024-5535"},
 				Sources:          []string{"Canonical 보안 API"},
 				Remediation:      "sudo apt-get update && sudo apt-get install --only-upgrade openssl",
+				Risk: &risk.Info{
+					KEV:            true,
+					EPSS:           0.91,
+					RuntimeExposed: true,
+					EffectiveScore: 100.0,
+					Priority:       "P0",
+				},
 			},
 		},
 		ChangelogEvidence: []audit.ChangelogEvidence{
@@ -123,5 +131,14 @@ func TestExportAllFormats(t *testing.T) {
 		if buf.Len() == 0 {
 			t.Errorf("empty output for format %s", fmtName)
 		}
+		if !strings.Contains(buf.String(), "KEV") && fmtName != "sarif" {
+			t.Errorf("expected KEV badge/column in %s output", fmtName)
+		}
+		if fmtName == "sarif" && !strings.Contains(buf.String(), `"effective_score": 100`) {
+			t.Errorf("expected effective_score in sarif output")
+		}
+	}
+	if !strings.Contains(htmlBuf.String(), "KEV") || !strings.Contains(txt, "[KEV]") {
+		t.Errorf("expected [KEV] badge in html and txt outputs")
 	}
 }
