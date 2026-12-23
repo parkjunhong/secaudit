@@ -113,6 +113,12 @@ TLS/X.509 인증서 점검 디렉토리를 지정합니다.
 .B \-\-check-containers
 로컬 Docker/Podman 컨테이너 보안 설정을 Read-Only로 진단합니다.
 .TP
+.BI \-\-inventory " <파일>"
+Agentless SSH Fleet 인벤토리(YAML/JSON) 기반 다중 호스트 일괄 감사를 실행합니다.
+.TP
+.BI \-\-notify-webhook " <URL>"
+신규 Critical/KEV/정책 위반 시 중복 알림 억제 Webhook으로 요약 전송합니다.
+.TP
 .BI \-\-workers " <N>"
 병렬 원격 권고 조회 워커 수를 지정합니다 (1~16, 기본값: 4).
 .TP

@@ -25,11 +25,12 @@ import (
 
 	"github.com/parkjunhong/secaudit/src/internal/advisory"
 	"github.com/parkjunhong/secaudit/src/internal/audit"
+	"github.com/parkjunhong/secaudit/src/internal/notify"
 	"github.com/parkjunhong/secaudit/src/internal/sbom"
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.4"
+const FileVersion = "2026.12.23.5"
 
 var (
 	ansiRe       = regexp.MustCompile(`\x1b\[[0-9;]*[mK]`)
@@ -56,6 +57,8 @@ func DetectFormatFromPath(path string) string {
 		return "csv"
 	case ".sarif":
 		return "sarif"
+	case ".prom":
+		return "prom"
 	case ".txt", ".log":
 		return "txt"
 	default:
@@ -119,6 +122,8 @@ func Export(w io.Writer, rep *audit.AuditReport, format string, opts ExportOptio
 			ToolVersion: rep.Metadata.ToolVersion, Timestamp: rep.Metadata.ScannedAt,
 			OSInfo: rep.Metadata.OSInfo, Packages: rep.Packages,
 		})
+	case "prom", "prometheus":
+		return notify.WritePrometheus(w, rep)
 	default:
 		return fmt.Errorf("지원되지 않는 출력 포맷입니다: %s", format)
 	}

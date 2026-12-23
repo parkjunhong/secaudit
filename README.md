@@ -83,6 +83,8 @@
 | `--secret-dirs` | `<경로...>` | 시크릿/SSH 개인키 노출 점검 디렉토리 지정 (원문 마스킹) |
 | `--scan-path` | `<디렉토리>` | 앱 Lockfile(`go.mod`/`npm`/`pip`/`maven`/`cargo`) 의존성 스캔 |
 | `--check-containers` | 없음 | 로컬 Docker/Podman 컨테이너 보안 설정 Read-Only 진단 |
+| `--inventory` | `<파일>` | Agentless SSH Fleet 다중 호스트 인벤토리(YAML/JSON) 일괄 감사 |
+| `--notify-webhook` | `<URL>` | 신규 Critical/KEV/정책 위반 시 중복 억제 Webhook 알림 전송 |
 | `--workers` | `<N>` | 병렬 권고 조회 워커 수 (`1`~`16`, 기본값: `4`) |
 | `--config` | `<경로>` | 설정 파일(`config.json`) 경로 지정 |
 | `--history-dir` | `<경로>` | 로컬 이력 저장 디렉토리 지정 |

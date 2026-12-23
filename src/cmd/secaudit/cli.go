@@ -22,7 +22,7 @@ import (
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.4"
+const FileVersion = "2026.12.23.5"
 
 // 빌드 시 -ldflags로 주입되는 버전 메타데이터입니다.
 var (
@@ -84,6 +84,8 @@ type CLIOptions struct {
 	SecretDirs      []string
 	ScanPath        string
 	CheckContainers bool
+	InventoryPath   string
+	NotifyWebhook   string
 	Verbose         bool
 	Version         bool
 	Help            bool
@@ -111,6 +113,7 @@ func (o *CLIOptions) HasHeadlessQuery() bool {
 		len(o.SecretDirs) > 0 ||
 		o.ScanPath != "" ||
 		o.CheckContainers ||
+		o.InventoryPath != "" ||
 		hasComplianceProfileCLI(o.Profiles)
 }
 
@@ -465,6 +468,18 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 				return nil, err
 			}
 			opts.CheckContainers = true
+		case "--inventory":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.InventoryPath = strings.TrimSpace(v)
+		case "--notify-webhook":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.NotifyWebhook = strings.TrimSpace(v)
 		default:
 			return nil, fmt.Errorf("%w: %s", ErrInvalidOption, arg)
 		}
@@ -484,7 +499,7 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 		return nil, fmt.Errorf("--verify-report 옵션은 --pubkey <공개키> 옵션과 함께 사용해야 합니다: %w", ErrInvalidOptionValue)
 	}
 	if opts.Format != "" && !config.IsValidFormat(opts.Format) {
-		return nil, fmt.Errorf("--format 값은 txt|json|html|md|csv|sarif|cyclonedx|spdx 중 하나여야 합니다 (%s): %w", opts.Format, ErrInvalidOptionValue)
+		return nil, fmt.Errorf("--format 값은 txt|json|html|md|csv|sarif|cyclonedx|spdx|prom 중 하나여야 합니다 (%s): %w", opts.Format, ErrInvalidOptionValue)
 	}
 	if opts.FailOn != "" {
 		switch opts.FailOn {
@@ -543,7 +558,9 @@ func WriteHelp(w io.Writer) {
   --secret-dirs <경로...>      시크릿/SSH 개인키 권한 및 노출 점검 디렉토리 지정 (원문 마스킹).
   --scan-path <디렉토리>       애플리케이션 Lockfile(go.mod/npm/pip/maven/cargo) 의존성 스캔.
   --check-containers           로컬 Docker/Podman 컨테이너 보안 설정 Read-Only 진단.
-  --format <포맷>              출력 포맷: txt | json | html | md | csv | sarif | cyclonedx | spdx.
+  --inventory <파일>           Agentless SSH Fleet 다중 호스트 인벤토리(YAML/JSON) 일괄 감사.
+  --notify-webhook <URL>       신규 Critical/KEV/정책 위반 시 중복 억제 Webhook 알림 발송.
+  --format <포맷>              출력 포맷: txt | json | html | md | csv | sarif | cyclonedx | spdx | prom.
   --workers <N>                원격 보안 권고 병렬 조회 워커 수 (기본값: 4, 범위: 1 ~ 16).
   --config <경로>              설정 파일(config.json) 경로 지정.
   --history-dir <경로>         로컬 감사 이력 저장 디렉토리 지정.
