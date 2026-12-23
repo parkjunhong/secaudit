@@ -20,7 +20,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.2"
+const FileVersion = "2026.12.23.4"
 
 // 애플리케이션 식별자 및 메타데이터 상수입니다.
 const (
@@ -226,7 +226,7 @@ func AllThemes() []string {
 // IsValidFormat은 내보내기 포맷 문자열이 유효한지 반환합니다.
 func IsValidFormat(f string) bool {
 	switch strings.ToLower(strings.TrimSpace(f)) {
-	case "txt", "json", "html", "md", "csv", "sarif":
+	case "txt", "json", "html", "md", "csv", "sarif", "cyclonedx", "spdx":
 		return true
 	default:
 		return false
@@ -291,6 +291,18 @@ func ResolveDefaultPolicyPath() string {
 		return filepath.Join(".config", AppName, "policy.yaml")
 	}
 	return filepath.Join(home, ".config", AppName, "policy.yaml")
+}
+
+// ResolveDefaultFIMBaselinePath는 FIM 경량 기준선 스냅샷 기본 파일 경로를 반환합니다.
+func ResolveDefaultFIMBaselinePath() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+		return filepath.Join(xdg, AppName, "fim-baseline.json")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".local", "share", AppName, "fim-baseline.json")
+	}
+	return filepath.Join(home, ".local", "share", AppName, "fim-baseline.json")
 }
 
 // ExpandPath는 선두 '~' 표기를 사용자 홈 디렉토리로 확장합니다.
