@@ -26,8 +26,8 @@ func makeTestCertPEM(t *testing.T, bits int, notAfter time.Time, isCA bool) []by
 		t.Fatal(err)
 	}
 	tpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "test.local"},
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test.local"},
 		NotBefore:             notAfter.Add(-365 * 24 * time.Hour),
 		NotAfter:              notAfter,
 		BasicConstraintsValid: true,
