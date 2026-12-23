@@ -22,7 +22,7 @@ import (
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.1"
+const FileVersion = "2026.12.23.2"
 
 // 빌드 시 -ldflags로 주입되는 버전 메타데이터입니다.
 var (
@@ -70,6 +70,13 @@ type CLIOptions struct {
 	DBImportPath   string
 	DBPath         string
 	CheckRestart   bool
+	PolicyPath     string
+	KeygenPath     string
+	SignKeyPath    string
+	VerifyReport   string
+	PubKeyPath     string
+	BundleEvidence string
+	AggregateDir   string
 	Verbose        bool
 	Version        bool
 	Help           bool
@@ -87,7 +94,10 @@ func (o *CLIOptions) HasHeadlessQuery() bool {
 		o.DBSync ||
 		o.DBExportPath != "" ||
 		o.DBImportPath != "" ||
-		o.CheckRestart
+		o.CheckRestart ||
+		o.KeygenPath != "" ||
+		o.VerifyReport != "" ||
+		o.AggregateDir != ""
 }
 
 // FormatVersionTitle은 상단 헤더 및 --version 출력에 사용하는 표준 버전 문자열입니다.
@@ -341,6 +351,48 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 				return nil, err
 			}
 			opts.CheckRestart = true
+		case "--policy":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.PolicyPath = strings.TrimSpace(v)
+		case "--keygen":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.KeygenPath = strings.TrimSpace(v)
+		case "--sign":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.SignKeyPath = strings.TrimSpace(v)
+		case "--verify-report":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.VerifyReport = strings.TrimSpace(v)
+		case "--pubkey":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.PubKeyPath = strings.TrimSpace(v)
+		case "--bundle-evidence":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.BundleEvidence = strings.TrimSpace(v)
+		case "--aggregate":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.AggregateDir = strings.TrimSpace(v)
 		default:
 			return nil, fmt.Errorf("%w: %s", ErrInvalidOption, arg)
 		}
@@ -355,6 +407,9 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 
 	if opts.ShowChangelog && len(opts.TargetPackages) == 0 {
 		return nil, fmt.Errorf("--show-changelog 옵션은 --package <패키지명> 옵션과 함께 사용해야 합니다: %w", ErrInvalidOptionValue)
+	}
+	if opts.VerifyReport != "" && opts.PubKeyPath == "" {
+		return nil, fmt.Errorf("--verify-report 옵션은 --pubkey <공개키> 옵션과 함께 사용해야 합니다: %w", ErrInvalidOptionValue)
 	}
 	if opts.Format != "" && !config.IsValidFormat(opts.Format) {
 		return nil, fmt.Errorf("--format 값은 txt|json|html|md|csv|sarif 중 하나여야 합니다 (%s): %w", opts.Format, ErrInvalidOptionValue)
@@ -402,6 +457,13 @@ func WriteHelp(w io.Writer) {
   --db-export <파일>           폐쇄망 반입용 오프라인 DB 번들(.tar.gz + .sha256)을 생성합니다.
   --db-import <파일>           오프라인 DB 번들을 SHA-256 검증 후 로컬에 원자적으로 등록합니다.
   --db-path <경로>             사용자 지정 오프라인 DB 디렉토리 경로를 사용합니다.
+  --policy <경로>              Policy-as-Code 정책 파일(YAML/JSON) 적용 (위반 시 종료 코드 2).
+  --keygen <경로>              Ed25519 증적 서명 키쌍 생성 (개인키 0600 + .pub).
+  --sign <개인키>              생성된 감사 보고서에 Ed25519 디지털 서명을 기록합니다.
+  --verify-report <파일>       감사 보고서 SHA-256 무결성 및 Ed25519 서명을 검증합니다 (--pubkey 필수).
+  --pubkey <공개키>            --verify-report 검증에 사용할 Ed25519 공개키 경로.
+  --bundle-evidence <경로>     다중 포맷+체인지로그+SHA256SUMS(+서명) 통합 감사 증적 번들(.tar.gz) 생성.
+  --aggregate <디렉토리>       다중 호스트 JSON 감사 보고서 디렉토리를 통합 분석합니다.
   --workers <N>                원격 보안 권고 병렬 조회 워커 수 (기본값: 4, 범위: 1 ~ 16).
   --config <경로>              설정 파일(config.json) 경로 지정.
   --history-dir <경로>         로컬 감사 이력 저장 디렉토리 지정.

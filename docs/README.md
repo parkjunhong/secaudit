@@ -24,7 +24,7 @@
 | :---: | :--- | :--- | :---: |
 | **`v1.0.0`** | **Phase 1 (Foundation)** | Go 단일 바이너리 전환, OS 패치·권고·CVE 정밀 감사, 네이티브 버전 비교기, 체인지로그 블록 증적, 능동 스캔, 6종 Export, 5탭 Interactive TUI | **✅ 완료** |
 | **`v1.1.0`** | **Phase 2A (Air-gap & Risk)** | 폐쇄망 오프라인 취약점 DB 번들(`.tar.gz`), **CISA KEV + EPSS** 위험 우선순위화, **패치 후 미재시작 서비스·커널 탐지** | **✅ 완료** |
-| **`v1.2.0`** | **Phase 2B (Governance & Fleet)** | **Policy-as-Code (`policy.yaml`)**, **Ed25519 디지털 서명** 및 감사 패키지 번들, **다중 호스트 JSON 통합 뷰 (`--aggregate`)** | 🔜 계획됨 |
+| **`v1.2.0`** | **Phase 2B (Governance & Fleet)** | **Policy-as-Code (`policy.yaml`)**, **Ed25519 디지털 서명** 및 감사 패키지 번들, **다중 호스트 JSON 통합 뷰 (`--aggregate`)** | **✅ 완료** |
 | **`v2.0.0`** | **Phase 3 (OS Compliance)** | `AuditModule` 기반 **KISA 주요정보통신기반시설(Linux) / CIS Benchmark** OS 설정 하드닝 진단 및 보안 점수(0~100) | 📋 설계됨 |
 | **`v2.1.0` ~ `v2.2.0`** | **Phase 4 (Runtime & Supply Chain)** | **FIM-Lite**(`dpkg --verify`/`rpm -Va`), **TLS/X.509 인증서**, **시크릿 권한 노출**(마스킹), **SBOM(CycloneDX/SPDX)** 및 컨테이너 보안 진단 | 📋 설계됨 |
 | **`v3.0.0`** | **Phase 5 (Enterprise Fleet)** | **Agentless SSH 멀티호스트 오케스트레이션**, Prometheus Textfile Exporter, Webhook/알림 연동 | 💡 비전 |

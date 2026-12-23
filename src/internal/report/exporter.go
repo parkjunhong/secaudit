@@ -28,7 +28,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.1"
+const FileVersion = "2026.12.23.2"
 
 var (
 	ansiRe       = regexp.MustCompile(`\x1b\[[0-9;]*[mK]`)
@@ -151,6 +151,17 @@ func exportTXT(w io.Writer, rep *audit.AuditReport, opts ExportOptions) error {
 	}
 	if rep.Integrity.SHA256 != "" {
 		fmt.Fprintf(&hdr, "    - 무결성(SHA-256): %s\n", rep.Integrity.SHA256)
+	}
+	if rep.Integrity.Signature != "" {
+		fmt.Fprintf(&hdr, "    - 서명(Ed25519): KeyID=%s (%s)\n", rep.Integrity.KeyID, rep.Integrity.SignedAt)
+	}
+	if rep.PolicyResult != nil {
+		pState := "PASS"
+		if !rep.PolicyResult.Passed {
+			pState = fmt.Sprintf("FAIL (%d건 위반)", len(rep.PolicyResult.Violations))
+		}
+		fmt.Fprintf(&hdr, "    - 정책 평가: %s (환경: %s, 적용 Waiver: %d, 만료: %d)\n",
+			pState, valueOrDash(rep.PolicyResult.Environment), rep.PolicyResult.AppliedWaivers, rep.PolicyResult.ExpiredWaivers)
 	}
 	hdr.WriteString("================================================================================\n\n")
 
@@ -389,6 +400,14 @@ func exportMarkdown(w io.Writer, rep *audit.AuditReport) error {
 	if rep.RestartStatus != nil && rep.RestartStatus.HasPendingAction() {
 		fmt.Fprintf(&b, "> 🔄 **재시작/재부팅 필요**: 커널 재부팅=%t, 미재시작 프로세스=%d개\n\n",
 			rep.RestartStatus.Kernel.RebootRequired, len(rep.RestartStatus.Processes))
+	}
+	if rep.PolicyResult != nil {
+		statusBadge := "PASS"
+		if !rep.PolicyResult.Passed {
+			statusBadge = "FAIL"
+		}
+		fmt.Fprintf(&b, "> 🏛️ **정책 평가**: `%s` (위반 %d건, 만료 Waiver %d건)\n\n",
+			statusBadge, len(rep.PolicyResult.Violations), rep.PolicyResult.ExpiredWaivers)
 	}
 
 	b.WriteString("## 2. 취약점 요약 (Summary)\n\n")

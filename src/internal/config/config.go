@@ -20,7 +20,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.1"
+const FileVersion = "2026.12.23.2"
 
 // 애플리케이션 식별자 및 메타데이터 상수입니다.
 const (
@@ -85,6 +85,7 @@ type Config struct {
 	AutoSaveHistory      bool   `json:"auto_save_history"`
 	OfflineDBDir         string `json:"offline_db_dir,omitempty"`
 	DBStaleDays          int    `json:"db_stale_days,omitempty"`
+	PolicyPath           string `json:"policy_path,omitempty"`
 	MaxWorkers           int    `json:"max_workers"`
 }
 
@@ -103,6 +104,7 @@ func DefaultConfig() Config {
 		AutoSaveHistory:      true,
 		OfflineDBDir:         ResolveDefaultOfflineDBDir(),
 		DBStaleDays:          DefaultDBStaleDays,
+		PolicyPath:           ResolveDefaultPolicyPath(),
 		MaxWorkers:           DefaultWorkers,
 	}
 }
@@ -160,6 +162,11 @@ func (c *Config) Normalize() {
 	}
 	if c.DBStaleDays <= 0 {
 		c.DBStaleDays = DefaultDBStaleDays
+	}
+	if strings.TrimSpace(c.PolicyPath) == "" {
+		c.PolicyPath = ResolveDefaultPolicyPath()
+	} else {
+		c.PolicyPath = ExpandPath(c.PolicyPath)
 	}
 	if c.MaxWorkers < MinWorkers {
 		c.MaxWorkers = DefaultWorkers
@@ -272,6 +279,18 @@ func ResolveDefaultOfflineDBDir() string {
 		return filepath.Join(".local", "share", AppName, "db")
 	}
 	return filepath.Join(home, ".local", "share", AppName, "db")
+}
+
+// ResolveDefaultPolicyPath는 XDG_CONFIG_HOME 또는 ~/.config 기준 기본 Policy-as-Code 파일 경로를 반환합니다.
+func ResolveDefaultPolicyPath() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		return filepath.Join(xdg, AppName, "policy.yaml")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".config", AppName, "policy.yaml")
+	}
+	return filepath.Join(home, ".config", AppName, "policy.yaml")
 }
 
 // ExpandPath는 선두 '~' 표기를 사용자 홈 디렉토리로 확장합니다.
