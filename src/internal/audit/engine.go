@@ -20,6 +20,9 @@ import (
 
 	"github.com/parkjunhong/secaudit/src/internal/advisory"
 	"github.com/parkjunhong/secaudit/src/internal/changelog"
+	"github.com/parkjunhong/secaudit/src/internal/offlinedb"
+	"github.com/parkjunhong/secaudit/src/internal/risk"
+	"github.com/parkjunhong/secaudit/src/internal/runtimecheck"
 	"github.com/parkjunhong/secaudit/src/internal/sysenv"
 )
 
@@ -31,6 +34,9 @@ type Request struct {
 	Online         bool
 	Verbose        bool
 	MaxWorkers     int
+	CheckRestart   bool
+	DBPath         string
+	DBStaleDays    int
 }
 
 // ProgressEvent는 Headless CLI 스피너 또는 TUI 실시간 스캔 패널에 전달되는 진행 이벤트입니다.
@@ -50,11 +56,13 @@ type ProgressFunc func(ProgressEvent)
 
 // Engine은 OS 감지, 패키지 조회, 벤더 권고 병렬 분석, 체인지로그 교차 검증 및 확장 모듈을 조율합니다.
 type Engine struct {
-	Runner      sysenv.CommandRunner
-	Resolver    *advisory.Resolver
-	ToolVersion string
-	DocRoot     string // 비어 있으면 /usr/share/doc 사용
-	Modules     []AuditModule
+	Runner       sysenv.CommandRunner
+	Resolver     *advisory.Resolver
+	ToolVersion  string
+	DocRoot      string // 비어 있으면 /usr/share/doc 사용
+	ProcFS       runtimecheck.ProcFS
+	DefaultDBDir string
+	Modules      []AuditModule
 }
 
 // NewEngine은 기본 실행기와 벤더 분석기를 연결한 Engine을 생성합니다.
@@ -131,6 +139,24 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 		dmap = sysenv.BuildDpkgInstalledMap(ctx, e.Runner)
 	}
 
+	// 오프라인 취약점 DB 스냅샷 적재 (존재할 경우 KEV/EPSS 및 오프라인 전수 스캔에 활용)
+	dbDir := strings.TrimSpace(req.DBPath)
+	if dbDir == "" {
+		dbDir = strings.TrimSpace(e.DefaultDBDir)
+	}
+	var dbStore *offlinedb.Store
+	var dbSnap *offlinedb.Snapshot
+	if dbDir != "" {
+		dbStore = offlinedb.NewStore(dbDir)
+		dbMeta := dbStore.InspectStatus(start.UTC(), req.DBStaleDays)
+		if dbMeta.Available {
+			report.Metadata.OfflineDB = &dbMeta
+			if snap, sErr := dbStore.LoadSnapshot(); sErr == nil {
+				dbSnap = snap
+			}
+		}
+	}
+
 	// [1단계] 패키지 설치 상태 검사
 	var installedTargetPkgs []string
 	if len(req.TargetPackages) > 0 {
@@ -170,30 +196,79 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 
 	// [2단계 A] 능동적 전체 시스템 보안 패치 자동 스캔 (--scan)
 	if req.ScanAll {
-		emit(ProgressEvent{Phase: "scan", Label: "시스템 보안 패치 전체 자동 스캔 중 (" + osInfo.PkgMgr + ")"})
-		scanned, err := e.Resolver.ScanSystem(ctx, osInfo, req.Online)
-		if err != nil {
-			return nil, fmt.Errorf("전체 보안 패치 스캔 실패: %w", err)
-		}
-		for idx, r := range scanned {
-			report.Findings = append(report.Findings, findingFromAdvisory(r, req.TargetPackages, req.Online))
-			if idx < 25 {
+		offlineMatched := false
+		if !req.Online && dbStore != nil && report.Metadata.OfflineDB != nil && report.Metadata.OfflineDB.Available && len(report.Packages) > 0 {
+			emit(ProgressEvent{Phase: "scan", Label: "오프라인 취약점 DB 기반 전수 매칭 중 (" + osInfo.DistroID + ")"})
+			if matches, mErr := dbStore.MatchPackages(osInfo, report.Packages); mErr == nil {
+				offlineMatched = true
+				for idx, m := range matches {
+					sev := advisory.NormalizeSeverity(m.Severity)
+					title := m.Title
+					if title == "" {
+						title = fmt.Sprintf("%s 보안 업데이트 필요 (%s)", m.Package, m.Advisory)
+					}
+					r := advisory.Result{
+						Advisory:         m.Advisory,
+						TitleShort:       title,
+						TitleFull:        title,
+						Status:           advisory.StatusActionRequired,
+						StatusText:       fmt.Sprintf("조치 필요 (오프라인 DB: %s < %s)", m.InstalledVersion, m.FixedVersion),
+						Severity:         sev,
+						CVSS:             m.CVSS,
+						Package:          m.Package,
+						InstalledVersion: m.InstalledVersion,
+						FixedVersion:     m.FixedVersion,
+						CVEs:             append([]string{}, m.CVEs...),
+						Sources:          []string{"오프라인 취약점 DB"},
+						ReferenceURL:     m.ReferenceURL,
+					}
+					report.Findings = append(report.Findings, findingFromAdvisory(r, req.TargetPackages, false))
+					if idx < 25 {
+						emit(ProgressEvent{
+							Phase:      "scan",
+							Label:      fmt.Sprintf("오프라인 DB 매칭 정리 중 (%d/%d)", idx+1, len(matches)),
+							ItemID:     r.Advisory,
+							ItemTitle:  r.TitleShort,
+							ItemStatus: r.Status,
+							Completed:  idx + 1,
+							Total:      len(matches),
+						})
+					}
+				}
 				emit(ProgressEvent{
-					Phase:      "scan",
-					Label:      fmt.Sprintf("보안 패치 스캔 결과 정리 중 (%d/%d)", idx+1, len(scanned)),
-					ItemID:     r.Advisory,
-					ItemTitle:  r.TitleShort,
-					ItemStatus: r.Status,
-					Completed:  idx + 1,
-					Total:      len(scanned),
+					Phase:  "scan",
+					Label:  fmt.Sprintf("오프라인 DB 전수 매칭 완료 (%d건 탐지)", len(matches)),
+					Detail: fmt.Sprintf("미적용 보안 패치 %d건 탐지 (오프라인 DB)", len(matches)),
 				})
 			}
 		}
-		emit(ProgressEvent{
-			Phase:  "scan",
-			Label:  fmt.Sprintf("전체 보안 패치 스캔 완료 (%d건 탐지)", len(scanned)),
-			Detail: fmt.Sprintf("미적용 보안 패치 %d건 탐지", len(scanned)),
-		})
+
+		if !offlineMatched {
+			emit(ProgressEvent{Phase: "scan", Label: "시스템 보안 패치 전체 자동 스캔 중 (" + osInfo.PkgMgr + ")"})
+			scanned, err := e.Resolver.ScanSystem(ctx, osInfo, req.Online)
+			if err != nil {
+				return nil, fmt.Errorf("전체 보안 패치 스캔 실패: %w", err)
+			}
+			for idx, r := range scanned {
+				report.Findings = append(report.Findings, findingFromAdvisory(r, req.TargetPackages, req.Online))
+				if idx < 25 {
+					emit(ProgressEvent{
+						Phase:      "scan",
+						Label:      fmt.Sprintf("보안 패치 스캔 결과 정리 중 (%d/%d)", idx+1, len(scanned)),
+						ItemID:     r.Advisory,
+						ItemTitle:  r.TitleShort,
+						ItemStatus: r.Status,
+						Completed:  idx + 1,
+						Total:      len(scanned),
+					})
+				}
+			}
+			emit(ProgressEvent{
+				Phase:  "scan",
+				Label:  fmt.Sprintf("전체 보안 패치 스캔 완료 (%d건 탐지)", len(scanned)),
+				Detail: fmt.Sprintf("미적용 보안 패치 %d건 탐지", len(scanned)),
+			})
+		}
 	}
 
 	// [2단계 B] 지정 OS 권고사항(OSS Number) 병렬 분석
@@ -295,6 +370,57 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 		if err == nil && len(modFindings) > 0 {
 			report.Findings = append(report.Findings, modFindings...)
 		}
+	}
+
+	// [2.2단계] 패치 후 미재시작 프로세스 및 커널 재부팅 필요 여부 점검 (--check-restart)
+	var exposedHints map[string]struct{}
+	if req.CheckRestart {
+		emit(ProgressEvent{Phase: "runtime", Label: "미재시작 프로세스 및 커널 재부팅 필요 여부 점검 중"})
+		rtRes := runtimecheck.Check(ctx, e.Runner, osInfo, e.ProcFS)
+		report.RestartStatus = rtRes
+		exposedHints = rtRes.AffectedPackagesHint()
+		if rtRes.Kernel.RebootRequired {
+			report.Findings = append(report.Findings, Finding{
+				Module:           "runtime",
+				Advisory:         "RUNTIME-KERNEL-REBOOT",
+				TitleShort:       fmt.Sprintf("커널 재부팅 필요 (%s → %s)", rtRes.Kernel.Running, rtRes.Kernel.LatestInstalled),
+				TitleFull:        rtRes.Kernel.Detail,
+				Status:           advisory.StatusActionRequired,
+				OriginalStatus:   advisory.StatusActionRequired,
+				StatusText:       "재부팅 필요 (Reboot Required)",
+				Severity:         advisory.SeverityHigh,
+				Package:          "kernel",
+				InstalledVersion: rtRes.Kernel.Running,
+				FixedVersion:     rtRes.Kernel.LatestInstalled,
+				Sources:          []string{"runtimecheck (uname / installed kernel)"},
+				Remediation:      "계획된 점검 창에 서버를 재부팅하여 최신 보안 커널을 적용하세요.",
+			})
+		}
+		for _, proc := range rtRes.Processes {
+			id := fmt.Sprintf("RUNTIME-RESTART-%d", proc.PID)
+			title := fmt.Sprintf("미재시작 프로세스 PID %d (%s)", proc.PID, proc.Comm)
+			if proc.Unit != "" {
+				title = fmt.Sprintf("미재시작 서비스 %s (PID %d)", proc.Unit, proc.PID)
+			}
+			report.Findings = append(report.Findings, Finding{
+				Module:         "runtime",
+				Advisory:       id,
+				TitleShort:     title,
+				TitleFull:      fmt.Sprintf("%s — 삭제된 매핑 %d개: %s", title, len(proc.DeletedFiles), strings.Join(proc.DeletedFiles, ", ")),
+				Status:         advisory.StatusActionRequired,
+				OriginalStatus: advisory.StatusActionRequired,
+				StatusText:     "서비스 재시작 필요 (Restart Required)",
+				Severity:       advisory.SeverityMedium,
+				Package:        proc.Comm,
+				Sources:        []string{"runtimecheck (/proc/<pid>/maps)"},
+				Remediation:    proc.Remediation,
+			})
+		}
+		emit(ProgressEvent{
+			Phase:  "runtime",
+			Label:  fmt.Sprintf("런타임 재시작 점검 완료 (재부팅=%t, 미재시작=%d)", rtRes.Kernel.RebootRequired, len(rtRes.Processes)),
+			Detail: rtRes.Kernel.Detail,
+		})
 	}
 
 	// [2.5단계] 원격 미확정/오프라인 항목에 대한 로컬 체인지로그 2차 교차 검증
@@ -453,6 +579,32 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 				}
 			}
 		}
+	}
+
+	// [3.5단계] 실효 위험 점수(CVSS + CISA KEV + EPSS + 런타임 노출) 산출
+	for i := range report.Findings {
+		f := &report.Findings[i]
+		exposed := false
+		if len(exposedHints) > 0 && f.Package != "" {
+			pkgLow := strings.ToLower(f.Package)
+			if _, ok := exposedHints[pkgLow]; ok {
+				exposed = true
+			} else {
+				for hint := range exposedHints {
+					if hint != "" && (strings.Contains(pkgLow, hint) || strings.Contains(hint, pkgLow)) {
+						exposed = true
+						break
+					}
+				}
+			}
+		}
+		f.Risk = risk.Evaluate(risk.Input{
+			Severity:       f.Severity,
+			CVSS:           f.CVSS,
+			CVEs:           f.CVEs,
+			Package:        f.Package,
+			RuntimeExposed: exposed,
+		}, dbSnap)
 	}
 
 	report.Metadata.DurationMS = time.Since(start).Milliseconds()
