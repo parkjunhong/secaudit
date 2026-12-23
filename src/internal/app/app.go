@@ -34,7 +34,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.18.3"
+const FileVersion = "2026.12.23.1"
 
 const (
 	issuesURL            = "https://github.com/parkjunhong/secaudit/issues"
@@ -1018,7 +1018,7 @@ func (a *App) dispatchAction(ctx context.Context, act input.Action) bool {
 		a.handleMove(99999)
 	case input.ActionFilterCycle:
 		if a.state.ActiveTab == ui.TabFindings {
-			a.state.Filter = (a.state.Filter + 1) % 7
+			a.state.Filter = (a.state.Filter + 1) % 8
 			a.state.FindingCursor = 0
 			a.state.FindingScroll = 0
 			a.state.DetailScroll = 0
@@ -1026,7 +1026,7 @@ func (a *App) dispatchAction(ctx context.Context, act input.Action) bool {
 		}
 	case input.ActionSortCycle:
 		if a.state.ActiveTab == ui.TabFindings {
-			a.state.Sort = (a.state.Sort + 1) % 4
+			a.state.Sort = (a.state.Sort + 1) % 5
 			a.rebuildFilteredFindings()
 			a.setToast("정렬 변경: "+ui.SortLabel(a.state.Sort), false)
 		}
@@ -2318,7 +2318,7 @@ func (a *App) rebuildFilteredFindings() {
 	}
 	q := strings.ToLower(strings.TrimSpace(a.state.SearchQuery))
 	for i, f := range a.state.Report.Findings {
-		if !matchesFilter(f.Status, a.state.Filter) {
+		if !matchesFilter(f, a.state.Filter) {
 			continue
 		}
 		if q != "" {
@@ -2334,6 +2334,18 @@ func (a *App) rebuildFilteredFindings() {
 		fi := a.state.Report.Findings[a.state.FilteredIndices[i]]
 		fj := a.state.Report.Findings[a.state.FilteredIndices[j]]
 		switch a.state.Sort {
+		case ui.SortRiskScore:
+			si, sj := 0.0, 0.0
+			if fi.Risk != nil {
+				si = fi.Risk.EffectiveScore
+			}
+			if fj.Risk != nil {
+				sj = fj.Risk.EffectiveScore
+			}
+			if si != sj {
+				return si > sj
+			}
+			return fi.Advisory < fj.Advisory
 		case ui.SortSeverity:
 			if advisory.SeverityRank(fi.Severity) != advisory.SeverityRank(fj.Severity) {
 				return advisory.SeverityRank(fi.Severity) > advisory.SeverityRank(fj.Severity)
@@ -2380,7 +2392,8 @@ func (a *App) rebuildFilteredPackages() {
 	}
 }
 
-func matchesFilter(st advisory.FindingStatus, fm ui.FilterMode) bool {
+func matchesFilter(f audit.Finding, fm ui.FilterMode) bool {
+	st := f.Status
 	switch fm {
 	case ui.FilterAction:
 		return st == advisory.StatusActionRequired
@@ -2394,6 +2407,8 @@ func matchesFilter(st advisory.FindingStatus, fm ui.FilterMode) bool {
 		return st == advisory.StatusNotAffected
 	case ui.FilterCheck:
 		return st == advisory.StatusCheckRequired
+	case ui.FilterKEV:
+		return f.Risk != nil && f.Risk.KEV
 	default:
 		return true
 	}
