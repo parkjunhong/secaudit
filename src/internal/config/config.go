@@ -20,7 +20,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.4"
+const FileVersion = "2026.12.23.5"
 
 // 애플리케이션 식별자 및 메타데이터 상수입니다.
 const (
@@ -226,7 +226,7 @@ func AllThemes() []string {
 // IsValidFormat은 내보내기 포맷 문자열이 유효한지 반환합니다.
 func IsValidFormat(f string) bool {
 	switch strings.ToLower(strings.TrimSpace(f)) {
-	case "txt", "json", "html", "md", "csv", "sarif", "cyclonedx", "spdx":
+	case "txt", "json", "html", "md", "csv", "sarif", "cyclonedx", "spdx", "prom":
 		return true
 	default:
 		return false
@@ -303,6 +303,18 @@ func ResolveDefaultFIMBaselinePath() string {
 		return filepath.Join(".local", "share", AppName, "fim-baseline.json")
 	}
 	return filepath.Join(home, ".local", "share", AppName, "fim-baseline.json")
+}
+
+// ResolveDefaultNotifyStatePath는 Webhook 중복 알림 억제 상태 파일 기본 경로를 반환합니다.
+func ResolveDefaultNotifyStatePath() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+		return filepath.Join(xdg, AppName, "notify-state.json")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".local", "share", AppName, "notify-state.json")
+	}
+	return filepath.Join(home, ".local", "share", AppName, "notify-state.json")
 }
 
 // ExpandPath는 선두 '~' 표기를 사용자 홈 디렉토리로 확장합니다.

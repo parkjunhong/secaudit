@@ -25,7 +25,9 @@ import (
 	"github.com/parkjunhong/secaudit/src/internal/config"
 	"github.com/parkjunhong/secaudit/src/internal/evidence"
 	"github.com/parkjunhong/secaudit/src/internal/fim"
+	"github.com/parkjunhong/secaudit/src/internal/fleet"
 	"github.com/parkjunhong/secaudit/src/internal/history"
+	"github.com/parkjunhong/secaudit/src/internal/notify"
 	"github.com/parkjunhong/secaudit/src/internal/offlinedb"
 	"github.com/parkjunhong/secaudit/src/internal/report"
 	"github.com/parkjunhong/secaudit/src/internal/sysenv"
@@ -263,7 +265,7 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 
 	// 0.3) 다중 호스트 JSON 통합 분석 (--aggregate)
 	if opts.AggregateDir != "" {
-		fleet, aErr := aggregate.LoadAndAggregate(opts.AggregateDir, 20)
+		fleetRep, aErr := aggregate.LoadAndAggregate(opts.AggregateDir, 20)
 		if aErr != nil {
 			return &exitError{code: 1, err: aErr}
 		}
@@ -271,15 +273,60 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 		if fmtName == "" {
 			fmtName = "txt"
 		}
-		if err := aggregate.Export(stdout, fleet, fmtName); err != nil {
+		if err := aggregate.Export(stdout, fleetRep, fmtName); err != nil {
 			return &exitError{code: 1, err: err}
 		}
 		if opts.OutputFile != "" {
-			if err := aggregate.ExportToFile(opts.OutputFile, fleet, opts.Format); err != nil {
+			if err := aggregate.ExportToFile(opts.OutputFile, fleetRep, opts.Format); err != nil {
 				return &exitError{code: 1, err: err}
 			}
 			if _, err := fmt.Fprintf(stderr, "\033[1;32m[INFO]\033[0m 통합 보고서 저장됨: %s\n", opts.OutputFile); err != nil {
 				return &exitError{code: 1, err: err}
+			}
+		}
+		return nil
+	}
+
+	// 0.4) Agentless SSH Fleet 일괄 감사 (--inventory)
+	if opts.InventoryPath != "" {
+		inv, iErr := fleet.LoadInventory(opts.InventoryPath)
+		if iErr != nil {
+			return &exitError{code: 1, err: iErr}
+		}
+		var remoteArgs []string
+		if opts.CheckRestart {
+			remoteArgs = append(remoteArgs, "--check-restart")
+		}
+		if len(opts.Profiles) > 0 {
+			remoteArgs = append(remoteArgs, "--profile", strings.Join(opts.Profiles, ","))
+		}
+		spinner := NewStepSpinner(stderr, !opts.Verbose && deps.isStderrTTY != nil && deps.isStderrTTY())
+		spinner.Start("Agentless SSH Fleet 감사 초기화 중")
+		fRes, fErr := fleet.Run(ctx, deps.runner, inv, workers, remoteArgs, spinner.UpdateLabel)
+		spinner.Clear()
+		if fErr != nil {
+			return &exitError{code: 1, err: fErr}
+		}
+		defer func() {
+			if rmErr := os.RemoveAll(fRes.CollectDir); rmErr != nil {
+				debugLog(stderr, opts.Verbose, "fleet temp cleanup warning: %v", rmErr)
+			}
+		}()
+		fmtName := opts.Format
+		if fmtName == "" {
+			fmtName = "txt"
+		}
+		if err := aggregate.Export(stdout, fRes.Report, fmtName); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		if opts.OutputFile != "" {
+			if err := aggregate.ExportToFile(opts.OutputFile, fRes.Report, opts.Format); err != nil {
+				return &exitError{code: 1, err: err}
+			}
+		}
+		for _, fail := range fRes.FailedHosts {
+			if _, wErr := fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m 원격 호스트 수집 실패 (%s): %s\n", fail.Host, fail.Reason); wErr != nil {
+				return &exitError{code: 1, err: wErr}
 			}
 		}
 		return nil
@@ -495,6 +542,22 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 
 	if err := outputReport(stdout, stderr, rep, opts, deps); err != nil {
 		return err
+	}
+
+	if opts.NotifyWebhook != "" {
+		wRes, wErr := notify.SendWebhook(ctx, rep, notify.WebhookOptions{
+			URL:       opts.NotifyWebhook,
+			StatePath: config.ResolveDefaultNotifyStatePath(),
+		})
+		if wErr != nil {
+			if _, pErr := fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m Webhook 알림 실패: %v\n", wErr); pErr != nil {
+				return &exitError{code: 1, err: wErr}
+			}
+		} else {
+			if _, pErr := fmt.Fprintf(stderr, "\033[1;32m[INFO]\033[0m Webhook: %s\n", wRes.Reason); pErr != nil {
+				return &exitError{code: 1, err: pErr}
+			}
+		}
 	}
 
 	if rep.PolicyResult != nil && !rep.PolicyResult.Passed {
