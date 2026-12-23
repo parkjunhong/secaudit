@@ -22,7 +22,7 @@ import (
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.18.1"
+const FileVersion = "2026.12.23.1"
 
 // 빌드 시 -ldflags로 주입되는 버전 메타데이터입니다.
 var (
@@ -65,6 +65,11 @@ type CLIOptions struct {
 	Offline        bool
 	ConfigPath     string
 	HistoryDir     string
+	DBSync         bool
+	DBExportPath   string
+	DBImportPath   string
+	DBPath         string
+	CheckRestart   bool
 	Verbose        bool
 	Version        bool
 	Help           bool
@@ -78,7 +83,11 @@ func (o *CLIOptions) HasHeadlessQuery() bool {
 		o.ShowChangelog ||
 		o.ListHistory ||
 		o.DiffOld != "" ||
-		o.ViewTarget != ""
+		o.ViewTarget != "" ||
+		o.DBSync ||
+		o.DBExportPath != "" ||
+		o.DBImportPath != "" ||
+		o.CheckRestart
 }
 
 // FormatVersionTitle은 상단 헤더 및 --version 출력에 사용하는 표준 버전 문자열입니다.
@@ -304,6 +313,34 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 				return nil, err
 			}
 			opts.HistoryDir = strings.TrimSpace(v)
+		case "--db-sync":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.DBSync = true
+		case "--db-export":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.DBExportPath = strings.TrimSpace(v)
+		case "--db-import":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.DBImportPath = strings.TrimSpace(v)
+		case "--db-path":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.DBPath = strings.TrimSpace(v)
+		case "--check-restart":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.CheckRestart = true
 		default:
 			return nil, fmt.Errorf("%w: %s", ErrInvalidOption, arg)
 		}
@@ -360,6 +397,11 @@ func WriteHelp(w io.Writer) {
   --save                       Headless 점검 결과를 로컬 이력 저장소에 SHA-256 무결성과 함께 저장합니다.
   --fail-on <심각도>           미조치 취약점 발견 시 종료 코드 2 반환: critical | high | medium | low | any.
   --offline                    폐쇄망 환경에서 외부 API 접속을 차단하고 로컬 캐시·체인지로그만 검사합니다.
+  --check-restart              패치 후 미재시작 프로세스 및 커널 재부팅 필요 여부를 함께 점검합니다.
+  --db-sync                    공식 피드(CISA KEV, EPSS, 벤더 트래커)로부터 로컬 오프라인 DB를 동기화합니다.
+  --db-export <파일>           폐쇄망 반입용 오프라인 DB 번들(.tar.gz + .sha256)을 생성합니다.
+  --db-import <파일>           오프라인 DB 번들을 SHA-256 검증 후 로컬에 원자적으로 등록합니다.
+  --db-path <경로>             사용자 지정 오프라인 DB 디렉토리 경로를 사용합니다.
   --workers <N>                원격 보안 권고 병렬 조회 워커 수 (기본값: 4, 범위: 1 ~ 16).
   --config <경로>              설정 파일(config.json) 경로 지정.
   --history-dir <경로>         로컬 감사 이력 저장 디렉토리 지정.

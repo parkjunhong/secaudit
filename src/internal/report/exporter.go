@@ -28,7 +28,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.17.1"
+const FileVersion = "2026.12.23.1"
 
 var (
 	ansiRe       = regexp.MustCompile(`\x1b\[[0-9;]*[mK]`)
@@ -139,6 +139,16 @@ func exportTXT(w io.Writer, rep *audit.AuditReport, opts ExportOptions) error {
 		fmt.Fprintf(&hdr, "    - OS 보안 권고사항(OSS): %s\n", strings.Join(rep.Metadata.OSSNumbers, " "))
 	}
 	fmt.Fprintf(&hdr, "    - 조회 모드: %s (유형: %s)\n", modeStr, rep.Metadata.ScanType)
+	if rep.Metadata.OfflineDB != nil && rep.Metadata.OfflineDB.Available {
+		dbLine := fmt.Sprintf("사용 중 (경과 %d일, KEV %d건 / EPSS %d건)", rep.Metadata.OfflineDB.AgeDays, rep.Metadata.OfflineDB.KEVCount, rep.Metadata.OfflineDB.EPSSCount)
+		if rep.Metadata.OfflineDB.Stale {
+			dbLine += " [⚠️ 갱신 권장]"
+		}
+		fmt.Fprintf(&hdr, "    - 오프라인 DB: %s\n", dbLine)
+	}
+	if rep.RestartStatus != nil {
+		fmt.Fprintf(&hdr, "    - 런타임 재시작: 커널 재부팅=%t / 미재시작 프로세스=%d개\n", rep.RestartStatus.Kernel.RebootRequired, len(rep.RestartStatus.Processes))
+	}
 	if rep.Integrity.SHA256 != "" {
 		fmt.Fprintf(&hdr, "    - 무결성(SHA-256): %s\n", rep.Integrity.SHA256)
 	}
@@ -195,6 +205,13 @@ func exportTXT(w io.Writer, rep *audit.AuditReport, opts ExportOptions) error {
 				} else {
 					fmt.Fprintf(&step2, "    - 심각도     : %s\n", strings.ToUpper(string(f.Severity)))
 				}
+			}
+			if f.Risk != nil {
+				kevTag := ""
+				if f.Risk.KEV {
+					kevTag = " " + c("\033[1;31m", "[KEV]")
+				}
+				fmt.Fprintf(&step2, "    - 실효 위험  : %s (%.1f점, EPSS %.2f)%s\n", f.Risk.Priority, f.Risk.EffectiveScore, f.Risk.EPSS, kevTag)
 			}
 			if f.Package != "" {
 				if f.InstalledVersion != "" || f.FixedVersion != "" {
@@ -366,23 +383,38 @@ func exportMarkdown(w io.Writer, rep *audit.AuditReport) error {
 	fmt.Fprintf(&b, "| **실행 계정 / 모드** | `%s` / `%s` (`%s`) |\n", rep.Metadata.OSInfo.Operator, rep.Metadata.Mode, rep.Metadata.ScanType)
 	fmt.Fprintf(&b, "| **SHA-256 무결성** | `%s` |\n\n", rep.Integrity.SHA256)
 
+	if rep.Metadata.OfflineDB != nil && rep.Metadata.OfflineDB.Available && rep.Metadata.OfflineDB.Stale {
+		fmt.Fprintf(&b, "> ⚠️ **오프라인 DB 갱신 권장**: %s\n\n", rep.Metadata.OfflineDB.Warning)
+	}
+	if rep.RestartStatus != nil && rep.RestartStatus.HasPendingAction() {
+		fmt.Fprintf(&b, "> 🔄 **재시작/재부팅 필요**: 커널 재부팅=%t, 미재시작 프로세스=%d개\n\n",
+			rep.RestartStatus.Kernel.RebootRequired, len(rep.RestartStatus.Processes))
+	}
+
 	b.WriteString("## 2. 취약점 요약 (Summary)\n\n")
-	b.WriteString("| 전체 | ⚠️ 조치 필요 | ⏳ 패치 대기 | ✅ 조치 완료 | 🏷️ 예외 승인 | ➖ 해당 없음 | ❓ 확인 필요 |\n")
-	b.WriteString("| :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n")
-	fmt.Fprintf(&b, "| **%d** | **%d** | %d | %d | %d | %d | %d |\n\n",
-		rep.Summary.Total, rep.Summary.ActionRequired, rep.Summary.PendingVendor,
+	b.WriteString("| 전체 | ⚠️ 조치 필요 | 🔥 KEV | ⏳ 패치 대기 | ✅ 조치 완료 | 🏷️ 예외 승인 | ➖ 해당 없음 | ❓ 확인 필요 |\n")
+	b.WriteString("| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n")
+	fmt.Fprintf(&b, "| **%d** | **%d** | **%d** | %d | %d | %d | %d | %d |\n\n",
+		rep.Summary.Total, rep.Summary.ActionRequired, rep.Summary.KEVCount, rep.Summary.PendingVendor,
 		rep.Summary.Resolved, rep.Summary.Waived, rep.Summary.NotAffected, rep.Summary.CheckRequired)
 
 	b.WriteString("## 3. 취약점 점검 결과 목록\n\n")
-	b.WriteString("| 권고 / CVE | 패키지 | 심각도 | 상태 | 설치 버전 | 수정 버전 | 소견 |\n")
-	b.WriteString("| :--- | :--- | :---: | :--- | :--- | :--- | :--- |\n")
+	b.WriteString("| 권고 / CVE | 패키지 | 심각도 | 위험점수 | 상태 | 설치 버전 | 수정 버전 | 소견 |\n")
+	b.WriteString("| :--- | :--- | :---: | :---: | :--- | :--- | :--- | :--- |\n")
 	for _, f := range rep.Findings {
 		note := ""
 		if f.Waiver != nil {
 			note = f.Waiver.AuditorNote
 		}
-		fmt.Fprintf(&b, "| `%s` | `%s` | %s | %s %s | `%s` | `%s` | %s |\n",
-			f.Advisory, valueOrDash(f.Package), strings.ToUpper(string(f.Severity)),
+		riskCell := "-"
+		if f.Risk != nil {
+			riskCell = fmt.Sprintf("%s (%.1f)", f.Risk.Priority, f.Risk.EffectiveScore)
+			if f.Risk.KEV {
+				riskCell = "`[KEV]` " + riskCell
+			}
+		}
+		fmt.Fprintf(&b, "| `%s` | `%s` | %s | %s | %s %s | `%s` | `%s` | %s |\n",
+			f.Advisory, valueOrDash(f.Package), strings.ToUpper(string(f.Severity)), riskCell,
 			advisory.StatusEmoji(f.Status), f.StatusText,
 			valueOrDash(f.InstalledVersion), valueOrDash(f.FixedVersion),
 			escapeMarkdownCell(note))
@@ -430,6 +462,7 @@ func exportCSV(w io.Writer, rep *audit.AuditReport) error {
 	cw := csv.NewWriter(w)
 	header := []string{
 		"ReportID", "Hostname", "ScannedAt", "Advisory", "Package", "Severity", "CVSS",
+		"EffectiveScore", "Priority", "KEV", "EPSS", "RuntimeExposed",
 		"Status", "StatusText", "InstalledVersion", "FixedVersion", "CVEs",
 		"Remediation", "AuditorNote", "WaiverReason", "WaiverUntil", "Sources",
 	}
@@ -448,6 +481,18 @@ func exportCSV(w io.Writer, rep *audit.AuditReport) error {
 		if f.CVSS > 0 {
 			cvssStr = fmt.Sprintf("%.1f", f.CVSS)
 		}
+		scoreStr, prioStr, kevStr, epssStr, expStr := "", "", "false", "", "false"
+		if f.Risk != nil {
+			scoreStr = fmt.Sprintf("%.1f", f.Risk.EffectiveScore)
+			prioStr = f.Risk.Priority
+			if f.Risk.KEV {
+				kevStr = "true"
+			}
+			epssStr = fmt.Sprintf("%.4f", f.Risk.EPSS)
+			if f.Risk.RuntimeExposed {
+				expStr = "true"
+			}
+		}
 		row := []string{
 			rep.Metadata.ReportID,
 			rep.Metadata.Hostname,
@@ -456,6 +501,11 @@ func exportCSV(w io.Writer, rep *audit.AuditReport) error {
 			f.Package,
 			string(f.Severity),
 			cvssStr,
+			scoreStr,
+			prioStr,
+			kevStr,
+			epssStr,
+			expStr,
 			string(f.Status),
 			f.StatusText,
 			f.InstalledVersion,
@@ -524,22 +574,31 @@ func exportHTML(w io.Writer, rep *audit.AuditReport) error {
   <div class="grid">
     <div class="kpi"><div class="num">` + fmt.Sprintf("%d", rep.Summary.Total) + `</div><div class="lbl">전체 항목</div></div>
     <div class="kpi"><div class="num c-red">` + fmt.Sprintf("%d", rep.Summary.ActionRequired) + `</div><div class="lbl">⚠️ 조치 필요</div></div>
+    <div class="kpi"><div class="num c-red">` + fmt.Sprintf("%d", rep.Summary.KEVCount) + `</div><div class="lbl">🔥 CISA KEV</div></div>
     <div class="kpi"><div class="num c-amber">` + fmt.Sprintf("%d", rep.Summary.PendingVendor) + `</div><div class="lbl">⏳ 패치 대기</div></div>
     <div class="kpi"><div class="num c-green">` + fmt.Sprintf("%d", rep.Summary.Resolved) + `</div><div class="lbl">✅ 조치 완료</div></div>
     <div class="kpi"><div class="num c-purple">` + fmt.Sprintf("%d", rep.Summary.Waived) + `</div><div class="lbl">🏷️ 예외 승인</div></div>
     <div class="kpi"><div class="num c-cyan">` + fmt.Sprintf("%d", rep.Summary.NotAffected) + `</div><div class="lbl">➖ 해당 없음</div></div>
   </div>
   <table>
-    <thead><tr><th>권고 / CVE</th><th>패키지</th><th>심각도</th><th>상태</th><th>버전 (설치 → 수정)</th><th>상세 · 증적 · 조치</th></tr></thead>
+    <thead><tr><th>권고 / CVE</th><th>패키지</th><th>심각도 / 위험</th><th>상태</th><th>버전 (설치 → 수정)</th><th>상세 · 증적 · 조치</th></tr></thead>
     <tbody>
 `)
 	for _, f := range rep.Findings {
 		sevClass := "sev-" + string(f.Severity)
-		fmt.Fprintf(&b, "      <tr><td><code>%s</code></td><td><code>%s</code></td><td><span class=\"badge %s\">%s</span></td><td>%s %s</td><td><code>%s</code> → <code>%s</code></td><td><div><strong>%s</strong></div>",
+		riskHTML := ""
+		if f.Risk != nil {
+			if f.Risk.KEV {
+				riskHTML += ` <span class="badge sev-critical">KEV</span>`
+			}
+			riskHTML += fmt.Sprintf(`<div style="font-size:0.75rem;color:#94a3b8;margin-top:2px">%s · %.1f점</div>`, html.EscapeString(f.Risk.Priority), f.Risk.EffectiveScore)
+		}
+		fmt.Fprintf(&b, "      <tr><td><code>%s</code></td><td><code>%s</code></td><td><span class=\"badge %s\">%s</span>%s</td><td>%s %s</td><td><code>%s</code> → <code>%s</code></td><td><div><strong>%s</strong></div>",
 			html.EscapeString(f.Advisory),
 			html.EscapeString(valueOrDash(f.Package)),
 			html.EscapeString(sevClass),
 			html.EscapeString(strings.ToUpper(string(f.Severity))),
+			riskHTML,
 			advisory.StatusEmoji(f.Status),
 			html.EscapeString(f.StatusText),
 			html.EscapeString(valueOrDash(f.InstalledVersion)),
@@ -629,13 +688,21 @@ func exportSARIF(w io.Writer, rep *audit.AuditReport) error {
 		r.RuleID = f.Advisory
 		r.Level = level
 		r.Message.Text = fmt.Sprintf("[%s] %s (%s: %s -> %s)", f.StatusText, f.TitleFull, f.Package, f.InstalledVersion, f.FixedVersion)
-		r.Properties = map[string]any{
+		props := map[string]any{
 			"package":     f.Package,
 			"severity":    f.Severity,
 			"status":      f.Status,
 			"cves":        f.CVEs,
 			"remediation": f.Remediation,
 		}
+		if f.Risk != nil {
+			props["effective_score"] = f.Risk.EffectiveScore
+			props["priority"] = f.Risk.Priority
+			props["kev"] = f.Risk.KEV
+			props["epss"] = f.Risk.EPSS
+			props["runtime_exposed"] = f.Risk.RuntimeExposed
+		}
+		r.Properties = props
 		run.Results = append(run.Results, r)
 	}
 

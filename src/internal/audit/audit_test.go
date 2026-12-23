@@ -10,7 +10,11 @@ package audit
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +22,7 @@ import (
 	"time"
 
 	"github.com/parkjunhong/secaudit/src/internal/advisory"
+	"github.com/parkjunhong/secaudit/src/internal/offlinedb"
 	"github.com/parkjunhong/secaudit/src/internal/sysenv"
 )
 
@@ -134,5 +139,175 @@ func TestCompareReports(t *testing.T) {
 		if it.Kind == DiffPersisted && it.DaysPersisted != 16 {
 			t.Errorf("DaysPersisted = %d, want 16", it.DaysPersisted)
 		}
+	}
+}
+
+type mockDirEntry struct {
+	name  string
+	isDir bool
+}
+
+func (d mockDirEntry) Name() string { return d.name }
+func (d mockDirEntry) IsDir() bool  { return d.isDir }
+func (d mockDirEntry) Type() fs.FileMode {
+	if d.isDir {
+		return fs.ModeDir
+	}
+	return 0
+}
+func (d mockDirEntry) Info() (fs.FileInfo, error) { return nil, os.ErrNotExist }
+
+type mockProcFS struct {
+	entries []fs.DirEntry
+	files   map[string][]byte
+}
+
+func (m mockProcFS) ReadDir(_ string) ([]fs.DirEntry, error) { return m.entries, nil }
+func (m mockProcFS) ReadFile(name string) ([]byte, error) {
+	if b, ok := m.files[filepath.ToSlash(name)]; ok {
+		return b, nil
+	}
+	return nil, os.ErrNotExist
+}
+
+func TestEngine_OfflineDB_KEV_EPSS_And_RestartCheck(t *testing.T) {
+	dbDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dbDir, "ubuntu"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hashes := make(map[string]string)
+	writeDBFile := func(rel string, v any) {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dbDir, filepath.FromSlash(rel)), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(raw)
+		hashes[rel] = hex.EncodeToString(sum[:])
+	}
+	writeDBFile("kev.json", map[string]offlinedb.KEVEntry{
+		"CVE-2024-5535": {CVEID: "CVE-2024-5535", DateAdded: "2024-07-01"},
+	})
+	writeDBFile("epss.json", map[string]offlinedb.EPSSEntry{
+		"CVE-2024-5535": {EPSS: 0.90, Percentile: 0.99},
+	})
+	writeDBFile("ubuntu/noble.json", offlinedb.VendorDB{
+		Distro:  "ubuntu",
+		Release: "noble",
+		Updated: time.Now().UTC(),
+		Packages: map[string][]offlinedb.VendorFix{
+			"openssl": {
+				{
+					Advisory:     "USN-6900-1",
+					Package:      "openssl",
+					FixedVersion: "3.0.13-0ubuntu3.4",
+					Severity:     "high",
+					CVEs:         []string{"CVE-2024-5535"},
+					Title:        "OpenSSL buffer overread",
+				},
+			},
+		},
+	})
+	mRaw, err := json.Marshal(offlinedb.Manifest{
+		SchemaVersion: offlinedb.SchemaVersion,
+		BuiltAt:       time.Now().UTC(),
+		Sources:       []string{"cisa-kev", "first-epss"},
+		SHA256Files:   hashes,
+		RecordCounts:  map[string]int{"kev": 1, "epss": 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dbDir, "manifest.json"), mRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &fakeRunner{
+		paths: map[string]bool{"dpkg-query": true},
+		cmds: map[string]sysenv.CmdResult{
+			"uname -srm": {Stdout: "Linux 6.8.0-49-generic x86_64\n", ExitCode: 0},
+			"uname -r":   {Stdout: "6.8.0-49-generic\n", ExitCode: 0},
+			"dpkg-query -W -f=${Package}\t${db:Status-Status}\n": {
+				Stdout:   "linux-image-6.8.0-49-generic\tinstalled\nlinux-image-6.8.0-51-generic\tinstalled\n",
+				ExitCode: 0,
+			},
+			"dpkg-query": {
+				Stdout:   "openssl\topenssl\t3.0.13-0ubuntu3.1\tamd64\tinstall ok installed\n",
+				ExitCode: 0,
+			},
+		},
+	}
+
+	eng := NewEngine(runner, "v1.1.0-test")
+	eng.DocRoot = t.TempDir()
+	eng.DefaultDBDir = dbDir
+	eng.ProcFS = mockProcFS{
+		entries: []fs.DirEntry{mockDirEntry{name: "42", isDir: true}},
+		files: map[string][]byte{
+			"42/maps":   []byte("7f00-7f01 r-xp 00000000 08:01 1 /usr/lib/x86_64-linux-gnu/libssl.so.3 (deleted)\n"),
+			"42/comm":   []byte("nginx\n"),
+			"42/cgroup": []byte("0::/system.slice/nginx.service\n"),
+		},
+	}
+
+	rep, err := eng.Run(context.Background(), Request{
+		ScanAll:      true,
+		Online:       false,
+		CheckRestart: true,
+		DBPath:       dbDir,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Engine.Run failed: %v", err)
+	}
+	if rep.Metadata.SchemaVersion != "1.1" {
+		t.Fatalf("expected schema 1.1, got %s", rep.Metadata.SchemaVersion)
+	}
+	if rep.RestartStatus == nil || !rep.RestartStatus.Kernel.RebootRequired || len(rep.RestartStatus.Processes) != 1 {
+		t.Fatalf("expected reboot required and 1 stale process, got %+v", rep.RestartStatus)
+	}
+	if !rep.Summary.RebootRequired || rep.Summary.RestartCount != 1 {
+		t.Fatalf("expected summary restart metrics, got %+v", rep.Summary)
+	}
+}
+
+func TestV10ReportBackwardCompatibility(t *testing.T) {
+	v10JSON := `{
+  "metadata": {
+    "report_id": "20261217-010203-deadbeef",
+    "schema_version": "1.0",
+    "tool_version": "v1.0.3",
+    "scanned_at": "2026-12-17T01:02:03Z",
+    "hostname": "legacy-host",
+    "os_info": {"os_type": "linux", "pkg_mgr": "dpkg", "os_desc": "Ubuntu 24.04", "distro_id": "ubuntu"},
+    "mode": "online",
+    "scan_type": "full-scan",
+    "duration_ms": 120
+  },
+  "summary": {"total": 1, "action_required": 1, "high": 1},
+  "findings": [
+    {
+      "module": "patch",
+      "advisory": "USN-6900-1",
+      "title_short": "OpenSSL vuln",
+      "title_full": "OpenSSL vuln",
+      "status": "action_required",
+      "status_text": "조치 필요",
+      "severity": "high",
+      "package": "openssl"
+    }
+  ],
+  "integrity": {"algorithm": "sha256", "sha256": "dummy"}
+}`
+	var rep AuditReport
+	if err := json.Unmarshal([]byte(v10JSON), &rep); err != nil {
+		t.Fatalf("failed to unmarshal v1.0 report: %v", err)
+	}
+	if rep.Metadata.SchemaVersion != "1.0" || rep.Metadata.OfflineDB != nil || rep.RestartStatus != nil {
+		t.Fatalf("unexpected fields when loading v1.0 report: %+v", rep.Metadata)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Risk != nil {
+		t.Fatalf("unexpected findings in v1.0 report: %+v", rep.Findings)
 	}
 }

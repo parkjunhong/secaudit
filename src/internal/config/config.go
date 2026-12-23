@@ -20,7 +20,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.18.2"
+const FileVersion = "2026.12.23.1"
 
 // 애플리케이션 식별자 및 메타데이터 상수입니다.
 const (
@@ -53,6 +53,7 @@ const (
 	DefaultSplitRatio = 0.45
 
 	DefaultRetentionDays = 90
+	DefaultDBStaleDays   = 14
 	DefaultExportFormat  = "json"
 )
 
@@ -82,6 +83,8 @@ type Config struct {
 	HistoryDir           string `json:"history_dir"`
 	HistoryRetentionDays int    `json:"history_retention_days"`
 	AutoSaveHistory      bool   `json:"auto_save_history"`
+	OfflineDBDir         string `json:"offline_db_dir,omitempty"`
+	DBStaleDays          int    `json:"db_stale_days,omitempty"`
 	MaxWorkers           int    `json:"max_workers"`
 }
 
@@ -98,6 +101,8 @@ func DefaultConfig() Config {
 		HistoryDir:           ResolveDefaultHistoryDir(),
 		HistoryRetentionDays: DefaultRetentionDays,
 		AutoSaveHistory:      true,
+		OfflineDBDir:         ResolveDefaultOfflineDBDir(),
+		DBStaleDays:          DefaultDBStaleDays,
 		MaxWorkers:           DefaultWorkers,
 	}
 }
@@ -147,6 +152,14 @@ func (c *Config) Normalize() {
 	}
 	if c.HistoryRetentionDays < 0 {
 		c.HistoryRetentionDays = 0
+	}
+	if strings.TrimSpace(c.OfflineDBDir) == "" {
+		c.OfflineDBDir = ResolveDefaultOfflineDBDir()
+	} else {
+		c.OfflineDBDir = ExpandPath(c.OfflineDBDir)
+	}
+	if c.DBStaleDays <= 0 {
+		c.DBStaleDays = DefaultDBStaleDays
 	}
 	if c.MaxWorkers < MinWorkers {
 		c.MaxWorkers = DefaultWorkers
@@ -247,6 +260,18 @@ func ResolveDefaultExportDir() string {
 		return filepath.Join(".local", "share", AppName, "export")
 	}
 	return filepath.Join(home, ".local", "share", AppName, "export")
+}
+
+// ResolveDefaultOfflineDBDir는 XDG_DATA_HOME 또는 $HOME/.local/share 기준 오프라인 취약점 DB 기본 경로를 반환합니다.
+func ResolveDefaultOfflineDBDir() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+		return filepath.Join(xdg, AppName, "db")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".local", "share", AppName, "db")
+	}
+	return filepath.Join(home, ".local", "share", AppName, "db")
 }
 
 // ExpandPath는 선두 '~' 표기를 사용자 홈 디렉토리로 확장합니다.
