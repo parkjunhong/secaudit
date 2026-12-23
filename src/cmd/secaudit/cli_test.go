@@ -95,3 +95,39 @@ func TestParseArgs_Phase2AOptions(t *testing.T) {
 		t.Fatalf("expected HasHeadlessQuery true for Phase 2A options")
 	}
 }
+
+func TestParseArgs_Phase2BOptions(t *testing.T) {
+	if _, err := ParseArgs([]string{"--verify-report", "rep.json"}); !errors.Is(err, ErrInvalidOptionValue) {
+		t.Fatalf("expected ErrInvalidOptionValue when --pubkey missing, got %v", err)
+	}
+	opts, err := ParseArgs([]string{
+		"--policy", "policy.yaml",
+		"--keygen", "audit.key",
+		"--sign", "audit.key",
+		"--verify-report", "rep.json",
+		"--pubkey", "audit.key.pub",
+		"--bundle-evidence", "ev.tar.gz",
+		"--aggregate", "./reports",
+	})
+	if err != nil {
+		t.Fatalf("ParseArgs Phase 2B failed: %v", err)
+	}
+	if opts.PolicyPath != "policy.yaml" || opts.KeygenPath != "audit.key" || opts.SignKeyPath != "audit.key" ||
+		opts.VerifyReport != "rep.json" || opts.PubKeyPath != "audit.key.pub" ||
+		opts.BundleEvidence != "ev.tar.gz" || opts.AggregateDir != "./reports" {
+		t.Fatalf("unexpected Phase 2B opts: %+v", opts)
+	}
+}
+
+func TestParseArgs_Phase3Profile(t *testing.T) {
+	if _, err := ParseArgs([]string{"--profile", "unknown"}); !errors.Is(err, ErrInvalidOptionValue) {
+		t.Fatalf("expected ErrInvalidOptionValue for invalid profile, got %v", err)
+	}
+	opts, err := ParseArgs([]string{"--profile", "patch,kisa,cis"})
+	if err != nil {
+		t.Fatalf("ParseArgs --profile failed: %v", err)
+	}
+	if len(opts.Profiles) != 3 || !opts.HasHeadlessQuery() {
+		t.Fatalf("unexpected profiles: %+v", opts.Profiles)
+	}
+}

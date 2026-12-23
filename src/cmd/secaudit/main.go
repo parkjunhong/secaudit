@@ -15,13 +15,19 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
+	"github.com/parkjunhong/secaudit/src/internal/aggregate"
 	"github.com/parkjunhong/secaudit/src/internal/app"
 	"github.com/parkjunhong/secaudit/src/internal/audit"
 	"github.com/parkjunhong/secaudit/src/internal/changelog"
 	"github.com/parkjunhong/secaudit/src/internal/config"
+	"github.com/parkjunhong/secaudit/src/internal/evidence"
+	"github.com/parkjunhong/secaudit/src/internal/fim"
+	"github.com/parkjunhong/secaudit/src/internal/fleet"
 	"github.com/parkjunhong/secaudit/src/internal/history"
+	"github.com/parkjunhong/secaudit/src/internal/notify"
 	"github.com/parkjunhong/secaudit/src/internal/offlinedb"
 	"github.com/parkjunhong/secaudit/src/internal/report"
 	"github.com/parkjunhong/secaudit/src/internal/sysenv"
@@ -204,6 +210,128 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 		return nil
 	}
 
+	// 0.05) FIM 기준선 스냅샷 초기화 (--fim-init)
+	if len(opts.FIMInitDirs) > 0 {
+		blPath := config.ResolveDefaultFIMBaselinePath()
+		bl, fErr := fim.InitBaseline(blPath, opts.FIMInitDirs)
+		if fErr != nil {
+			if _, wErr := fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m FIM 기준선 생성 실패: %v\n", fErr); wErr != nil {
+				return &exitError{code: 1, err: fErr}
+			}
+			return &exitError{code: 1, err: fErr}
+		}
+		if _, err := fmt.Fprintf(stdout, "FIM 기준선 스냅샷 생성 완료 (%s, 파일 %d개)\n", blPath, len(bl.Files)); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		return nil
+	}
+
+	// 0.1) Ed25519 키쌍 생성 (--keygen)
+	if opts.KeygenPath != "" {
+		pubPath, keyID, kErr := evidence.GenerateKeyPair(opts.KeygenPath)
+		if kErr != nil {
+			if _, wErr := fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m 키 생성 실패: %v\n", kErr); wErr != nil {
+				return &exitError{code: 1, err: kErr}
+			}
+			return &exitError{code: 1, err: kErr}
+		}
+		if _, err := fmt.Fprintf(stdout, "Ed25519 키쌍 생성 완료\n  - 개인키 (0600): %s\n  - 공개키 (0644): %s\n  - Key ID       : %s\n", opts.KeygenPath, pubPath, keyID); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		return nil
+	}
+
+	// 0.2) 감사 보고서 무결성 및 Ed25519 서명 검증 (--verify-report --pubkey)
+	if opts.VerifyReport != "" {
+		rep, _, lErr := histStore.Load(opts.VerifyReport)
+		if lErr != nil {
+			return &exitError{code: 1, err: fmt.Errorf("검증 대상 보고서 로드 실패: %w", lErr)}
+		}
+		detached := ""
+		if _, sErr := os.Stat(opts.VerifyReport + ".sig"); sErr == nil {
+			detached = opts.VerifyReport + ".sig"
+		}
+		if vErr := evidence.VerifyReport(rep, opts.PubKeyPath, detached); vErr != nil {
+			if _, wErr := fmt.Fprintf(stderr, "\033[1;31m[FAIL]\033[0m %v\n", vErr); wErr != nil {
+				return &exitError{code: 1, err: vErr}
+			}
+			return &exitError{code: 1, err: vErr}
+		}
+		if _, err := fmt.Fprintf(stdout, "VERIFIED (OK): %s (ReportID=%s, KeyID=%s)\n", opts.VerifyReport, rep.Metadata.ReportID, rep.Integrity.KeyID); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		return nil
+	}
+
+	// 0.3) 다중 호스트 JSON 통합 분석 (--aggregate)
+	if opts.AggregateDir != "" {
+		fleetRep, aErr := aggregate.LoadAndAggregate(opts.AggregateDir, 20)
+		if aErr != nil {
+			return &exitError{code: 1, err: aErr}
+		}
+		fmtName := opts.Format
+		if fmtName == "" {
+			fmtName = "txt"
+		}
+		if err := aggregate.Export(stdout, fleetRep, fmtName); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		if opts.OutputFile != "" {
+			if err := aggregate.ExportToFile(opts.OutputFile, fleetRep, opts.Format); err != nil {
+				return &exitError{code: 1, err: err}
+			}
+			if _, err := fmt.Fprintf(stderr, "\033[1;32m[INFO]\033[0m 통합 보고서 저장됨: %s\n", opts.OutputFile); err != nil {
+				return &exitError{code: 1, err: err}
+			}
+		}
+		return nil
+	}
+
+	// 0.4) Agentless SSH Fleet 일괄 감사 (--inventory)
+	if opts.InventoryPath != "" {
+		inv, iErr := fleet.LoadInventory(opts.InventoryPath)
+		if iErr != nil {
+			return &exitError{code: 1, err: iErr}
+		}
+		var remoteArgs []string
+		if opts.CheckRestart {
+			remoteArgs = append(remoteArgs, "--check-restart")
+		}
+		if len(opts.Profiles) > 0 {
+			remoteArgs = append(remoteArgs, "--profile", strings.Join(opts.Profiles, ","))
+		}
+		spinner := NewStepSpinner(stderr, !opts.Verbose && deps.isStderrTTY != nil && deps.isStderrTTY())
+		spinner.Start("Agentless SSH Fleet 감사 초기화 중")
+		fRes, fErr := fleet.Run(ctx, deps.runner, inv, workers, remoteArgs, spinner.UpdateLabel)
+		spinner.Clear()
+		if fErr != nil {
+			return &exitError{code: 1, err: fErr}
+		}
+		defer func() {
+			if rmErr := os.RemoveAll(fRes.CollectDir); rmErr != nil {
+				debugLog(stderr, opts.Verbose, "fleet temp cleanup warning: %v", rmErr)
+			}
+		}()
+		fmtName := opts.Format
+		if fmtName == "" {
+			fmtName = "txt"
+		}
+		if err := aggregate.Export(stdout, fRes.Report, fmtName); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		if opts.OutputFile != "" {
+			if err := aggregate.ExportToFile(opts.OutputFile, fRes.Report, opts.Format); err != nil {
+				return &exitError{code: 1, err: err}
+			}
+		}
+		for _, fail := range fRes.FailedHosts {
+			if _, wErr := fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m 원격 호스트 수집 실패 (%s): %s\n", fail.Host, fail.Reason); wErr != nil {
+				return &exitError{code: 1, err: wErr}
+			}
+		}
+		return nil
+	}
+
 	// 1) --show-changelog 단독 모드 (기존 patch-info 100% 호환)
 	if opts.ShowChangelog {
 		osInfo := sysenv.DetectOS(ctx, deps.runner)
@@ -316,15 +444,23 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 	spinner.Start("보안 감사 초기화 중")
 
 	rep, runErr := engine.Run(ctx, audit.Request{
-		TargetPackages: opts.TargetPackages,
-		OSSNumbers:     opts.OSSNumbers,
-		ScanAll:        opts.ScanAll,
-		Online:         onlineMode,
-		Verbose:        opts.Verbose,
-		MaxWorkers:     workers,
-		CheckRestart:   opts.CheckRestart,
-		DBPath:         dbDir,
-		DBStaleDays:    cfg.DBStaleDays,
+		TargetPackages:  opts.TargetPackages,
+		OSSNumbers:      opts.OSSNumbers,
+		ScanAll:         opts.ScanAll,
+		Online:          onlineMode,
+		Verbose:         opts.Verbose,
+		MaxWorkers:      workers,
+		CheckRestart:    opts.CheckRestart,
+		DBPath:          dbDir,
+		DBStaleDays:     cfg.DBStaleDays,
+		PolicyPath:      opts.PolicyPath,
+		Profiles:        opts.Profiles,
+		FIMCheck:        opts.FIMCheck,
+		FIMBaselinePath: config.ResolveDefaultFIMBaselinePath(),
+		CertDirs:        opts.CertDirs,
+		SecretDirs:      opts.SecretDirs,
+		ScanPath:        opts.ScanPath,
+		CheckContainers: opts.CheckContainers,
 	}, func(pev audit.ProgressEvent) {
 		if pev.Label != "" {
 			spinner.UpdateLabel(pev.Label)
@@ -373,10 +509,60 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 		})
 	}
 
+	if opts.SignKeyPath != "" {
+		sig, sErr := evidence.SignReport(rep, opts.SignKeyPath)
+		if sErr != nil {
+			if _, wErr := fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m 보고서 서명 실패: %v\n", sErr); wErr != nil {
+				return &exitError{code: 1, err: sErr}
+			}
+			return &exitError{code: 1, err: sErr}
+		}
+		if opts.OutputFile != "" {
+			if wErr := os.WriteFile(opts.OutputFile+".sig", []byte(sig+"\n"), 0o644); wErr != nil {
+				return &exitError{code: 1, err: wErr}
+			}
+		}
+		if _, err := fmt.Fprintf(stderr, "\033[1;32m[INFO]\033[0m Ed25519 서명 완료 (KeyID=%s)\n", rep.Integrity.KeyID); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+	}
+
+	if opts.BundleEvidence != "" {
+		bSum, bErr := evidence.BundleEvidence(opts.BundleEvidence, rep, opts.SignKeyPath)
+		if bErr != nil {
+			if _, wErr := fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m 증적 번들 생성 실패: %v\n", bErr); wErr != nil {
+				return &exitError{code: 1, err: bErr}
+			}
+			return &exitError{code: 1, err: bErr}
+		}
+		if _, err := fmt.Fprintf(stderr, "\033[1;32m[INFO]\033[0m 감사 증적 패키지 생성됨: %s (SHA-256: %s)\n", opts.BundleEvidence, bSum); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+	}
+
 	if err := outputReport(stdout, stderr, rep, opts, deps); err != nil {
 		return err
 	}
 
+	if opts.NotifyWebhook != "" {
+		wRes, wErr := notify.SendWebhook(ctx, rep, notify.WebhookOptions{
+			URL:       opts.NotifyWebhook,
+			StatePath: config.ResolveDefaultNotifyStatePath(),
+		})
+		if wErr != nil {
+			if _, pErr := fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m Webhook 알림 실패: %v\n", wErr); pErr != nil {
+				return &exitError{code: 1, err: wErr}
+			}
+		} else {
+			if _, pErr := fmt.Fprintf(stderr, "\033[1;32m[INFO]\033[0m Webhook: %s\n", wRes.Reason); pErr != nil {
+				return &exitError{code: 1, err: pErr}
+			}
+		}
+	}
+
+	if rep.PolicyResult != nil && !rep.PolicyResult.Passed {
+		return &exitError{code: 2, err: fmt.Errorf("정책 위반 %d건이 감지되었습니다 (%s)", len(rep.PolicyResult.Violations), strings.Join(rep.PolicyResult.Violations, "; "))}
+	}
 	if rep.MatchesFailThreshold(opts.FailOn) {
 		return &exitError{code: 2, err: fmt.Errorf("--fail-on %s 임계치 이상의 미조치 취약점이 발견되었습니다", opts.FailOn)}
 	}

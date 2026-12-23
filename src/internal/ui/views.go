@@ -32,6 +32,7 @@ const (
 	TabNewAudit
 	TabHistory
 	TabExport
+	TabCompliance
 )
 
 // ModalKind는 현재 열린 오버레이 모달 종류입니다.
@@ -308,6 +309,8 @@ func Render(screen tcell.Screen, st RenderState) HitMap {
 		renderHistoryTab(screen, bodyRect, st, &hm)
 	case TabExport:
 		renderExportTab(screen, bodyRect, st, &hm)
+	case TabCompliance:
+		renderComplianceTab(screen, bodyRect, st, &hm)
 	}
 
 	renderSplitDecor(screen, st, hm)
@@ -390,6 +393,70 @@ func renderHeader(screen tcell.Screen, w int, st RenderState) PanelRect {
 
 	DrawString(screen, issuesX, 0, issuesTxt, st.Theme.HeaderIssues)
 	return PanelRect{X: issuesX, Y: 0, W: issuesW, H: 1}
+}
+
+func renderComplianceTab(screen tcell.Screen, area PanelRect, st RenderState, hm *HitMap) {
+	if area.H < 4 || area.W < 20 {
+		return
+	}
+	DrawBox(screen, area, st.Theme.BorderFocus, " [6] OS 보안 컴플라이언스 (KISA · CIS) ", st.Theme.BorderFocus)
+	x := area.X + 2
+	y := area.Y + 1
+	maxY := area.Y + area.H - 1
+	innerW := area.W - 4
+
+	if st.Report == nil || st.Report.ComplianceSummary == nil {
+		DrawString(screen, x, y+1, TruncateDisplay("컴플라이언스 진단 결과가 없습니다. 'secaudit --profile kisa|cis|all'로 실행하세요.", innerW, "…"), st.Theme.Dim)
+		drawPanelFooter(screen, area, "[1~6]탭이동 [q]종료", st.Theme)
+		return
+	}
+	cs := st.Report.ComplianceSummary
+	head := fmt.Sprintf("종합 보안 점수: %.1f / 100 (등급: %s) │ 양호 %d · 취약 %d · 권한필요 %d", cs.OverallScore, cs.Grade, cs.Passed, cs.Failed, cs.PermissionSkipped)
+	hStyle := st.Theme.StatusOK
+	if cs.OverallScore < 60 {
+		hStyle = st.Theme.StatusErr
+	} else if cs.OverallScore < 80 {
+		hStyle = st.Theme.StatusWarn
+	}
+	DrawString(screen, x, y, TruncateDisplay(head, innerW, "…"), hStyle)
+	y++
+	if cs.Notice != "" && y < maxY {
+		DrawString(screen, x, y, TruncateDisplay("⚠ "+cs.Notice, innerW, "…"), st.Theme.StatusWarn)
+		y++
+	}
+	y++
+	for _, d := range cs.Domains {
+		if y >= maxY-1 {
+			break
+		}
+		barFilled := int(d.Score / 5.0)
+		if barFilled < 0 {
+			barFilled = 0
+		} else if barFilled > 20 {
+			barFilled = 20
+		}
+		bar := strings.Repeat("█", barFilled) + strings.Repeat("░", 20-barFilled)
+		line := fmt.Sprintf("%-4s %-22s [%s] %5.1f점  (양호:%d 취약:%d 권한:%d)", d.Domain, d.Label, bar, d.Score, d.Passed, d.Failed, d.PermissionSkipped)
+		DrawString(screen, x, y, TruncateDisplay(line, innerW, "…"), st.Theme.Base)
+		y++
+	}
+	y++
+	if y < maxY-1 {
+		DrawString(screen, x, y, TruncateDisplay("─ 주요 미조치(취약) / 권한 필요 항목 ─", innerW, "…"), st.Theme.Accent)
+		y++
+	}
+	for _, f := range st.Report.Findings {
+		if y >= maxY-1 {
+			break
+		}
+		if f.Module != "compliance" || f.Status == advisory.StatusResolved {
+			continue
+		}
+		line := fmt.Sprintf("%s %-8s %s", advisory.StatusEmoji(f.Status), f.Advisory, f.TitleShort)
+		DrawString(screen, x, y, TruncateDisplay(line, innerW, "…"), statusStyle(st.Theme, f.Status))
+		y++
+	}
+	drawPanelFooter(screen, area, "[1]Findings에서 전체 규칙 상세/수정가이드 확인 [1~6]탭이동", st.Theme)
 }
 
 func renderFindingsTab(screen tcell.Screen, area PanelRect, st RenderState, hm *HitMap) {

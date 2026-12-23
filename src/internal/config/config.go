@@ -20,7 +20,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.1"
+const FileVersion = "2026.12.23.5"
 
 // 애플리케이션 식별자 및 메타데이터 상수입니다.
 const (
@@ -85,6 +85,7 @@ type Config struct {
 	AutoSaveHistory      bool   `json:"auto_save_history"`
 	OfflineDBDir         string `json:"offline_db_dir,omitempty"`
 	DBStaleDays          int    `json:"db_stale_days,omitempty"`
+	PolicyPath           string `json:"policy_path,omitempty"`
 	MaxWorkers           int    `json:"max_workers"`
 }
 
@@ -103,6 +104,7 @@ func DefaultConfig() Config {
 		AutoSaveHistory:      true,
 		OfflineDBDir:         ResolveDefaultOfflineDBDir(),
 		DBStaleDays:          DefaultDBStaleDays,
+		PolicyPath:           ResolveDefaultPolicyPath(),
 		MaxWorkers:           DefaultWorkers,
 	}
 }
@@ -160,6 +162,11 @@ func (c *Config) Normalize() {
 	}
 	if c.DBStaleDays <= 0 {
 		c.DBStaleDays = DefaultDBStaleDays
+	}
+	if strings.TrimSpace(c.PolicyPath) == "" {
+		c.PolicyPath = ResolveDefaultPolicyPath()
+	} else {
+		c.PolicyPath = ExpandPath(c.PolicyPath)
 	}
 	if c.MaxWorkers < MinWorkers {
 		c.MaxWorkers = DefaultWorkers
@@ -219,7 +226,7 @@ func AllThemes() []string {
 // IsValidFormat은 내보내기 포맷 문자열이 유효한지 반환합니다.
 func IsValidFormat(f string) bool {
 	switch strings.ToLower(strings.TrimSpace(f)) {
-	case "txt", "json", "html", "md", "csv", "sarif":
+	case "txt", "json", "html", "md", "csv", "sarif", "cyclonedx", "spdx", "prom":
 		return true
 	default:
 		return false
@@ -272,6 +279,42 @@ func ResolveDefaultOfflineDBDir() string {
 		return filepath.Join(".local", "share", AppName, "db")
 	}
 	return filepath.Join(home, ".local", "share", AppName, "db")
+}
+
+// ResolveDefaultPolicyPath는 XDG_CONFIG_HOME 또는 ~/.config 기준 기본 Policy-as-Code 파일 경로를 반환합니다.
+func ResolveDefaultPolicyPath() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		return filepath.Join(xdg, AppName, "policy.yaml")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".config", AppName, "policy.yaml")
+	}
+	return filepath.Join(home, ".config", AppName, "policy.yaml")
+}
+
+// ResolveDefaultFIMBaselinePath는 FIM 경량 기준선 스냅샷 기본 파일 경로를 반환합니다.
+func ResolveDefaultFIMBaselinePath() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+		return filepath.Join(xdg, AppName, "fim-baseline.json")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".local", "share", AppName, "fim-baseline.json")
+	}
+	return filepath.Join(home, ".local", "share", AppName, "fim-baseline.json")
+}
+
+// ResolveDefaultNotifyStatePath는 Webhook 중복 알림 억제 상태 파일 기본 경로를 반환합니다.
+func ResolveDefaultNotifyStatePath() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+		return filepath.Join(xdg, AppName, "notify-state.json")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".local", "share", AppName, "notify-state.json")
+	}
+	return filepath.Join(home, ".local", "share", AppName, "notify-state.json")
 }
 
 // ExpandPath는 선두 '~' 표기를 사용자 홈 디렉토리로 확장합니다.

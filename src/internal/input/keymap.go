@@ -34,6 +34,7 @@ const (
 	ActionTab3
 	ActionTab4
 	ActionTab5
+	ActionTab6
 	ActionMoveUp
 	ActionMoveDown
 	ActionMoveLeft
@@ -403,6 +404,8 @@ func translateRune(r rune) KeyEventResult {
 		res.Action = ActionTab4
 	case '5':
 		res.Action = ActionTab5
+	case '6':
+		res.Action = ActionTab6
 	case '[':
 		res.Action = ActionResizeLeft
 	case ']':

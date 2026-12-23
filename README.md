@@ -69,6 +69,22 @@
 | `--db-export` | `<파일>` | 폐쇄망 반입용 오프라인 DB 번들(`.tar.gz` + `.sha256`) 생성 |
 | `--db-import` | `<파일>` | 오프라인 DB 번들 SHA-256 검증 및 로컬 원자적 등록 |
 | `--db-path` | `<경로>` | 사용자 지정 오프라인 DB 디렉토리 경로 사용 |
+| `--policy` | `<경로>` | Policy-as-Code 정책 파일(YAML/JSON) 적용 (위반 시 종료 코드 `2`) |
+| `--keygen` | `<경로>` | Ed25519 증적 서명 키쌍 생성 (개인키 `0600` + `.pub`) |
+| `--sign` | `<개인키>` | 감사 보고서에 Ed25519 디지털 서명 기록 |
+| `--verify-report` | `<파일>` | SHA-256 무결성 및 Ed25519 서명 검증 (`--pubkey` 필수) |
+| `--pubkey` | `<공개키>` | `--verify-report` 검증용 공개키 경로 |
+| `--bundle-evidence` | `<경로>` | 다중 포맷 + 체인지로그 + `SHA256SUMS` (+ `.sig`) 감사 증적 번들(`.tar.gz`) 생성 |
+| `--aggregate` | `<디렉토리>` | 다중 호스트 JSON 감사 보고서 통합 분석 |
+| `--profile` | `<프로파일>` | 진단 프로파일 선택: `patch`, `kisa`, `cis`, `container`, `all` (콤마 조합 가능) |
+| `--fim-init` | `<경로...>` | FIM-Lite 기준선 해시 스냅샷 생성 |
+| `--fim-check` | 없음 | 패키지 무결성(`dpkg`/`rpm`) 및 FIM 기준선 변조 점검 |
+| `--cert-dirs` | `<경로...>` | TLS/X.509 인증서 보안 점검 디렉토리 지정 |
+| `--secret-dirs` | `<경로...>` | 시크릿/SSH 개인키 노출 점검 디렉토리 지정 (원문 마스킹) |
+| `--scan-path` | `<디렉토리>` | 앱 Lockfile(`go.mod`/`npm`/`pip`/`maven`/`cargo`) 의존성 스캔 |
+| `--check-containers` | 없음 | 로컬 Docker/Podman 컨테이너 보안 설정 Read-Only 진단 |
+| `--inventory` | `<파일>` | Agentless SSH Fleet 다중 호스트 인벤토리(YAML/JSON) 일괄 감사 |
+| `--notify-webhook` | `<URL>` | 신규 Critical/KEV/정책 위반 시 중복 억제 Webhook 알림 전송 |
 | `--workers` | `<N>` | 병렬 권고 조회 워커 수 (`1`~`16`, 기본값: `4`) |
 | `--config` | `<경로>` | 설정 파일(`config.json`) 경로 지정 |
 | `--history-dir` | `<경로>` | 로컬 이력 저장 디렉토리 지정 |

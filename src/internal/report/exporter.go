@@ -25,10 +25,12 @@ import (
 
 	"github.com/parkjunhong/secaudit/src/internal/advisory"
 	"github.com/parkjunhong/secaudit/src/internal/audit"
+	"github.com/parkjunhong/secaudit/src/internal/notify"
+	"github.com/parkjunhong/secaudit/src/internal/sbom"
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.1"
+const FileVersion = "2026.12.23.5"
 
 var (
 	ansiRe       = regexp.MustCompile(`\x1b\[[0-9;]*[mK]`)
@@ -55,6 +57,8 @@ func DetectFormatFromPath(path string) string {
 		return "csv"
 	case ".sarif":
 		return "sarif"
+	case ".prom":
+		return "prom"
 	case ".txt", ".log":
 		return "txt"
 	default:
@@ -106,6 +110,20 @@ func Export(w io.Writer, rep *audit.AuditReport, format string, opts ExportOptio
 		return exportCSV(w, rep)
 	case "sarif":
 		return exportSARIF(w, rep)
+	case "cyclonedx", "cdx":
+		return sbom.WriteCycloneDX(w, sbom.Input{
+			ReportID: rep.Metadata.ReportID, Hostname: rep.Metadata.Hostname,
+			ToolVersion: rep.Metadata.ToolVersion, Timestamp: rep.Metadata.ScannedAt,
+			OSInfo: rep.Metadata.OSInfo, Packages: rep.Packages,
+		})
+	case "spdx":
+		return sbom.WriteSPDX(w, sbom.Input{
+			ReportID: rep.Metadata.ReportID, Hostname: rep.Metadata.Hostname,
+			ToolVersion: rep.Metadata.ToolVersion, Timestamp: rep.Metadata.ScannedAt,
+			OSInfo: rep.Metadata.OSInfo, Packages: rep.Packages,
+		})
+	case "prom", "prometheus":
+		return notify.WritePrometheus(w, rep)
 	default:
 		return fmt.Errorf("지원되지 않는 출력 포맷입니다: %s", format)
 	}
@@ -151,6 +169,22 @@ func exportTXT(w io.Writer, rep *audit.AuditReport, opts ExportOptions) error {
 	}
 	if rep.Integrity.SHA256 != "" {
 		fmt.Fprintf(&hdr, "    - 무결성(SHA-256): %s\n", rep.Integrity.SHA256)
+	}
+	if rep.Integrity.Signature != "" {
+		fmt.Fprintf(&hdr, "    - 서명(Ed25519): KeyID=%s (%s)\n", rep.Integrity.KeyID, rep.Integrity.SignedAt)
+	}
+	if rep.PolicyResult != nil {
+		pState := "PASS"
+		if !rep.PolicyResult.Passed {
+			pState = fmt.Sprintf("FAIL (%d건 위반)", len(rep.PolicyResult.Violations))
+		}
+		fmt.Fprintf(&hdr, "    - 정책 평가: %s (환경: %s, 적용 Waiver: %d, 만료: %d)\n",
+			pState, valueOrDash(rep.PolicyResult.Environment), rep.PolicyResult.AppliedWaivers, rep.PolicyResult.ExpiredWaivers)
+	}
+	if rep.ComplianceSummary != nil {
+		cs := rep.ComplianceSummary
+		fmt.Fprintf(&hdr, "    - 컴플라이언스: %.1f점 (등급: %s) | 양호 %d · 취약 %d · 권한필요 %d\n",
+			cs.OverallScore, cs.Grade, cs.Passed, cs.Failed, cs.PermissionSkipped)
 	}
 	hdr.WriteString("================================================================================\n\n")
 
@@ -389,6 +423,26 @@ func exportMarkdown(w io.Writer, rep *audit.AuditReport) error {
 	if rep.RestartStatus != nil && rep.RestartStatus.HasPendingAction() {
 		fmt.Fprintf(&b, "> 🔄 **재시작/재부팅 필요**: 커널 재부팅=%t, 미재시작 프로세스=%d개\n\n",
 			rep.RestartStatus.Kernel.RebootRequired, len(rep.RestartStatus.Processes))
+	}
+	if rep.PolicyResult != nil {
+		statusBadge := "PASS"
+		if !rep.PolicyResult.Passed {
+			statusBadge = "FAIL"
+		}
+		fmt.Fprintf(&b, "> 🏛️ **정책 평가**: `%s` (위반 %d건, 만료 Waiver %d건)\n\n",
+			statusBadge, len(rep.PolicyResult.Violations), rep.PolicyResult.ExpiredWaivers)
+	}
+	if rep.ComplianceSummary != nil {
+		cs := rep.ComplianceSummary
+		fmt.Fprintf(&b, "## 1.5 OS 보안 컴플라이언스 종합 점수: **%.1f / 100 (`%s`)**\n\n", cs.OverallScore, cs.Grade)
+		b.WriteString("| 도메인 | 항목명 | 가중치 | 양호 | 취약 | 권한필요 | 점수 |\n| :---: | :--- | :---: | :---: | :---: | :---: | :---: |\n")
+		for _, d := range cs.Domains {
+			fmt.Fprintf(&b, "| `%s` | %s | %.0f%% | %d | %d | %d | **%.1f** |\n", d.Domain, d.Label, d.Weight, d.Passed, d.Failed, d.PermissionSkipped, d.Score)
+		}
+		b.WriteString("\n")
+		if cs.Notice != "" {
+			fmt.Fprintf(&b, "> 🔒 %s\n\n", cs.Notice)
+		}
 	}
 
 	b.WriteString("## 2. 취약점 요약 (Summary)\n\n")

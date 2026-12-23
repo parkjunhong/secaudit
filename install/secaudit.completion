@@ -4,7 +4,7 @@
 # @license : Apache License 2.0
 # @since : 2026-12-17
 # @version : dev
-# readonly SCRIPT_FILE_VERSION="2026.12.23.1"
+# readonly SCRIPT_FILE_VERSION="2026.12.23.5"
 # @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher, Arch Linux, Alpine Linux
 # =======================================
 
@@ -28,8 +28,8 @@ _secaudit_completion() {
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-  opts="--scan --package --oss-number --show-changelog --tui --view --diff --history --format --output --save --fail-on --offline --check-restart --db-sync --db-export --db-import --db-path --workers --config --history-dir --verbose --version --help"
-  formats="txt json html md csv sarif"
+  opts="--scan --package --oss-number --show-changelog --tui --view --diff --history --format --output --save --fail-on --offline --check-restart --db-sync --db-export --db-import --db-path --policy --keygen --sign --verify-report --pubkey --bundle-evidence --aggregate --profile --fim-init --fim-check --cert-dirs --secret-dirs --scan-path --check-containers --inventory --notify-webhook --workers --config --history-dir --verbose --version --help"
+  formats="txt json html md csv sarif cyclonedx spdx prom"
   fail_levels="critical high medium low any"
 
   case "${prev}" in
@@ -41,11 +41,15 @@ _secaudit_completion() {
       COMPREPLY=( $(compgen -W "${fail_levels}" -- "${cur}") )
       return 0
       ;;
-    --output|--view|--diff|--config|--db-export|--db-import)
+    --profile)
+      COMPREPLY=( $(compgen -W "patch kisa cis all patch,kisa patch,cis" -- "${cur}") )
+      return 0
+      ;;
+    --output|--view|--diff|--config|--db-export|--db-import|--policy|--keygen|--sign|--verify-report|--pubkey|--bundle-evidence|--inventory)
       COMPREPLY=( $(compgen -f -- "${cur}") )
       return 0
       ;;
-    --history-dir|--db-path)
+    --history-dir|--db-path|--aggregate|--fim-init|--cert-dirs|--secret-dirs|--scan-path)
       COMPREPLY=( $(compgen -d -- "${cur}") )
       return 0
       ;;
