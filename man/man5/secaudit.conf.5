@@ -1,4 +1,4 @@
-.TH SECAUDIT.CONF 5 "2026-12-18" "secaudit dev" "File Formats"
+.TH SECAUDIT.CONF 5 "2026-12-23" "secaudit dev" "File Formats"
 .SH NAME
 secaudit.conf \- secaudit 전역 설정 파일(config.json) 형식
 .SH DESCRIPTION
@@ -50,6 +50,12 @@ TUI에서 감사 완료 시 자동으로 이력에 저장할지 여부 (기본�
 .TP
 .B max_workers
 원격 보안 권고 병렬 조회 워커 수 (범위: 1 ~ 16, 기본값: 4).
+.TP
+.B offline_db_dir
+폐쇄망 오프라인 취약점 DB 디렉토리 (기본값: \fI~/.local/share/secaudit/db\fR).
+.TP
+.B db_stale_days
+오프라인 DB 신선도 경고 임계 일수 (기본값: 14).
 .SH EXAMPLE
 .EX
 {

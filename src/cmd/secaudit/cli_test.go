@@ -76,3 +76,22 @@ func TestRunWithDeps_HelpAndVersion(t *testing.T) {
 		t.Errorf("help text missing expected options")
 	}
 }
+
+func TestParseArgs_Phase2AOptions(t *testing.T) {
+	opts, err := ParseArgs([]string{
+		"--db-sync",
+		"--db-export", "/tmp/db.tar.gz",
+		"--db-import", "/tmp/db.tar.gz",
+		"--db-path", "/opt/secaudit/db",
+		"--check-restart",
+	})
+	if err != nil {
+		t.Fatalf("ParseArgs Phase 2A failed: %v", err)
+	}
+	if !opts.DBSync || !opts.CheckRestart || opts.DBExportPath != "/tmp/db.tar.gz" || opts.DBImportPath != "/tmp/db.tar.gz" || opts.DBPath != "/opt/secaudit/db" {
+		t.Fatalf("unexpected Phase 2A opts: %+v", opts)
+	}
+	if !opts.HasHeadlessQuery() {
+		t.Fatalf("expected HasHeadlessQuery true for Phase 2A options")
+	}
+}
