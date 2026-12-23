@@ -76,6 +76,7 @@
 | `--pubkey` | `<공개키>` | `--verify-report` 검증용 공개키 경로 |
 | `--bundle-evidence` | `<경로>` | 다중 포맷 + 체인지로그 + `SHA256SUMS` (+ `.sig`) 감사 증적 번들(`.tar.gz`) 생성 |
 | `--aggregate` | `<디렉토리>` | 다중 호스트 JSON 감사 보고서 통합 분석 |
+| `--profile` | `<프로파일>` | 진단 프로파일 선택: `patch`, `kisa`, `cis`, `all` (콤마 조합 가능) |
 | `--workers` | `<N>` | 병렬 권고 조회 워커 수 (`1`~`16`, 기본값: `4`) |
 | `--config` | `<경로>` | 설정 파일(`config.json`) 경로 지정 |
 | `--history-dir` | `<경로>` | 로컬 이력 저장 디렉토리 지정 |

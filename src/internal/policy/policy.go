@@ -326,6 +326,11 @@ func parseYAMLBool(s string) (bool, error) {
 
 // Evaluate는 주어진 정책과 Finding 목록, 재부팅 필요 여부를 평가하여 결과와 Waiver 적용 지시를 반환합니다.
 func Evaluate(p *Policy, policyFile string, findings []FindingInput, rebootRequired bool, now time.Time) (*EvalResult, []WaiverAction) {
+	return EvaluateWithScore(p, policyFile, findings, rebootRequired, -1, now)
+}
+
+// EvaluateWithScore는 컴플라이언스 종합 점수(0~100, 미실행 시 음수)까지 포함해 정책 게이트를 평가합니다.
+func EvaluateWithScore(p *Policy, policyFile string, findings []FindingInput, rebootRequired bool, complianceScore float64, now time.Time) (*EvalResult, []WaiverAction) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -400,6 +405,10 @@ func Evaluate(p *Policy, policyFile string, findings []FindingInput, rebootRequi
 	if p.FailGates.RequireRebootCheck && rebootRequired {
 		res.Passed = false
 		res.Violations = append(res.Violations, "커널 재부팅 필요 상태 차단 위반 (require_reboot_check=true)")
+	}
+	if p.FailGates.MinComplianceScore > 0 && complianceScore >= 0 && complianceScore < float64(p.FailGates.MinComplianceScore) {
+		res.Passed = false
+		res.Violations = append(res.Violations, fmt.Sprintf("컴플라이언스 종합 점수 미달 (현재: %.1f점 < 기준: %d점)", complianceScore, p.FailGates.MinComplianceScore))
 	}
 
 	return res, actions

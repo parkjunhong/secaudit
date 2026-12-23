@@ -261,8 +261,8 @@ func TestEngine_OfflineDB_KEV_EPSS_And_RestartCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Engine.Run failed: %v", err)
 	}
-	if rep.Metadata.SchemaVersion != "1.1" {
-		t.Fatalf("expected schema 1.1, got %s", rep.Metadata.SchemaVersion)
+	if rep.Metadata.SchemaVersion != "2.0" {
+		t.Fatalf("expected schema 2.0, got %s", rep.Metadata.SchemaVersion)
 	}
 	if rep.RestartStatus == nil || !rep.RestartStatus.Kernel.RebootRequired || len(rep.RestartStatus.Processes) != 1 {
 		t.Fatalf("expected reboot required and 1 stale process, got %+v", rep.RestartStatus)

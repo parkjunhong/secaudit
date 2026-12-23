@@ -20,6 +20,7 @@ import (
 
 	"github.com/parkjunhong/secaudit/src/internal/advisory"
 	"github.com/parkjunhong/secaudit/src/internal/changelog"
+	"github.com/parkjunhong/secaudit/src/internal/compliance"
 	"github.com/parkjunhong/secaudit/src/internal/offlinedb"
 	"github.com/parkjunhong/secaudit/src/internal/policy"
 	"github.com/parkjunhong/secaudit/src/internal/risk"
@@ -39,6 +40,7 @@ type Request struct {
 	DBPath         string
 	DBStaleDays    int
 	PolicyPath     string
+	Profiles       []string
 }
 
 // ProgressEvent는 Headless CLI 스피너 또는 TUI 실시간 스캔 패널에 전달되는 진행 이벤트입니다.
@@ -63,6 +65,7 @@ type Engine struct {
 	ToolVersion  string
 	DocRoot      string // 비어 있으면 /usr/share/doc 사용
 	ProcFS       runtimecheck.ProcFS
+	ComplianceFS compliance.ComplianceFS
 	DefaultDBDir string
 	Modules      []AuditModule
 }
@@ -425,6 +428,41 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 		})
 	}
 
+	// [2.3단계] KISA/CIS OS 보안 컴플라이언스 점검 (--profile kisa|cis|all)
+	if hasComplianceProfile(req.Profiles) {
+		emit(ProgressEvent{Phase: "compliance", Label: "OS 보안 컴플라이언스(KISA/CIS) 진단 중"})
+		cResults, cSum := compliance.Run(ctx, req.Profiles, e.ComplianceFS, e.Runner)
+		report.ComplianceSummary = cSum
+		for _, cr := range cResults {
+			meta := cr.Meta
+			stText := "양호 (Pass)"
+			switch cr.Status {
+			case advisory.StatusActionRequired:
+				stText = "취약 (Fail)"
+			case advisory.StatusPermissionRequired:
+				stText = "권한 필요 (Permission Required)"
+			}
+			report.Findings = append(report.Findings, Finding{
+				Module:         "compliance",
+				Advisory:       meta.RuleID,
+				TitleShort:     meta.Title,
+				TitleFull:      fmt.Sprintf("[%s] %s — %s", formatComplianceCodes(meta), meta.Title, cr.Detail),
+				Status:         cr.Status,
+				OriginalStatus: cr.Status,
+				StatusText:     stText,
+				Severity:       meta.Severity,
+				Sources:        []string{formatComplianceCodes(meta)},
+				Remediation:    cr.Remediation,
+				Compliance:     &meta,
+			})
+		}
+		emit(ProgressEvent{
+			Phase:  "compliance",
+			Label:  fmt.Sprintf("컴플라이언스 진단 완료 (%.1f점 / %s, 미점검=%d)", cSum.OverallScore, cSum.Grade, cSum.PermissionSkipped),
+			Detail: cSum.Notice,
+		})
+	}
+
 	// [2.5단계] 원격 미확정/오프라인 항목에 대한 로컬 체인지로그 2차 교차 검증
 	clCache := make(map[string]struct {
 		text string
@@ -629,7 +667,11 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 			}
 		}
 		rebootReq := report.RestartStatus != nil && report.RestartStatus.Kernel.RebootRequired
-		polRes, actions := policy.Evaluate(pol, req.PolicyPath, inputs, rebootReq, time.Now().UTC())
+		compScore := -1.0
+		if report.ComplianceSummary != nil {
+			compScore = report.ComplianceSummary.OverallScore
+		}
+		polRes, actions := policy.EvaluateWithScore(pol, req.PolicyPath, inputs, rebootReq, compScore, time.Now().UTC())
 		for _, act := range actions {
 			f := &report.Findings[act.FindingIndex]
 			f.Status = act.NewStatus
@@ -730,4 +772,28 @@ func generateReportID() string {
 		return fmt.Sprintf("rep-%d", time.Now().UnixNano())
 	}
 	return fmt.Sprintf("%s-%s", time.Now().UTC().Format("20060102-150405"), hex.EncodeToString(buf[:4]))
+}
+
+func hasComplianceProfile(profiles []string) bool {
+	for _, p := range profiles {
+		pl := strings.ToLower(strings.TrimSpace(p))
+		if pl == "kisa" || pl == "cis" || pl == "all" || pl == "compliance" {
+			return true
+		}
+	}
+	return false
+}
+
+func formatComplianceCodes(m compliance.RuleMeta) string {
+	var parts []string
+	if m.KISACode != "" {
+		parts = append(parts, "KISA:"+m.KISACode)
+	}
+	if m.CISCode != "" {
+		parts = append(parts, "CIS:"+m.CISCode)
+	}
+	if len(parts) == 0 {
+		return string(m.Domain)
+	}
+	return strings.Join(parts, " ")
 }

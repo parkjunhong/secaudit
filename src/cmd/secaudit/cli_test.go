@@ -118,3 +118,16 @@ func TestParseArgs_Phase2BOptions(t *testing.T) {
 		t.Fatalf("unexpected Phase 2B opts: %+v", opts)
 	}
 }
+
+func TestParseArgs_Phase3Profile(t *testing.T) {
+	if _, err := ParseArgs([]string{"--profile", "unknown"}); !errors.Is(err, ErrInvalidOptionValue) {
+		t.Fatalf("expected ErrInvalidOptionValue for invalid profile, got %v", err)
+	}
+	opts, err := ParseArgs([]string{"--profile", "patch,kisa,cis"})
+	if err != nil {
+		t.Fatalf("ParseArgs --profile failed: %v", err)
+	}
+	if len(opts.Profiles) != 3 || !opts.HasHeadlessQuery() {
+		t.Fatalf("unexpected profiles: %+v", opts.Profiles)
+	}
+}

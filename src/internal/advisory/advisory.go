@@ -36,12 +36,13 @@ type FindingStatus string
 
 // 표준 감사 판정 상태 상수입니다.
 const (
-	StatusResolved       FindingStatus = "resolved"
-	StatusActionRequired FindingStatus = "action_required"
-	StatusPendingVendor  FindingStatus = "pending_vendor"
-	StatusNotAffected    FindingStatus = "not_affected"
-	StatusCheckRequired  FindingStatus = "check_required"
-	StatusWaived         FindingStatus = "waived"
+	StatusResolved           FindingStatus = "resolved"
+	StatusActionRequired     FindingStatus = "action_required"
+	StatusPendingVendor      FindingStatus = "pending_vendor"
+	StatusNotAffected        FindingStatus = "not_affected"
+	StatusCheckRequired      FindingStatus = "check_required"
+	StatusWaived             FindingStatus = "waived"
+	StatusPermissionRequired FindingStatus = "permission_required"
 )
 
 // Severity는 취약점 심각도 등급입니다.
@@ -69,6 +70,8 @@ func StatusEmoji(st FindingStatus) string {
 		return "➖"
 	case StatusWaived:
 		return "🏷️"
+	case StatusPermissionRequired:
+		return "🔒"
 	default:
 		return "❓"
 	}

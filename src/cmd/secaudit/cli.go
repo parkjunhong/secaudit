@@ -22,7 +22,7 @@ import (
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.2"
+const FileVersion = "2026.12.23.3"
 
 // 빌드 시 -ldflags로 주입되는 버전 메타데이터입니다.
 var (
@@ -77,6 +77,7 @@ type CLIOptions struct {
 	PubKeyPath     string
 	BundleEvidence string
 	AggregateDir   string
+	Profiles       []string
 	Verbose        bool
 	Version        bool
 	Help           bool
@@ -97,7 +98,18 @@ func (o *CLIOptions) HasHeadlessQuery() bool {
 		o.CheckRestart ||
 		o.KeygenPath != "" ||
 		o.VerifyReport != "" ||
-		o.AggregateDir != ""
+		o.AggregateDir != "" ||
+		hasComplianceProfileCLI(o.Profiles)
+}
+
+func hasComplianceProfileCLI(profiles []string) bool {
+	for _, p := range profiles {
+		pl := strings.ToLower(strings.TrimSpace(p))
+		if pl == "kisa" || pl == "cis" || pl == "all" || pl == "compliance" {
+			return true
+		}
+	}
+	return false
 }
 
 // FormatVersionTitle은 상단 헤더 및 --version 출력에 사용하는 표준 버전 문자열입니다.
@@ -393,6 +405,20 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 				return nil, err
 			}
 			opts.AggregateDir = strings.TrimSpace(v)
+		case "--profile":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			for _, tok := range SplitTokens([]string{v}, false) {
+				tl := strings.ToLower(tok)
+				switch tl {
+				case "patch", "kisa", "cis", "all", "compliance":
+					opts.Profiles = append(opts.Profiles, tl)
+				default:
+					return nil, fmt.Errorf("--profile 값은 patch|kisa|cis|all 중 하나여야 합니다 (%s): %w", tok, ErrInvalidOptionValue)
+				}
+			}
 		default:
 			return nil, fmt.Errorf("%w: %s", ErrInvalidOption, arg)
 		}
@@ -464,6 +490,7 @@ func WriteHelp(w io.Writer) {
   --pubkey <공개키>            --verify-report 검증에 사용할 Ed25519 공개키 경로.
   --bundle-evidence <경로>     다중 포맷+체인지로그+SHA256SUMS(+서명) 통합 감사 증적 번들(.tar.gz) 생성.
   --aggregate <디렉토리>       다중 호스트 JSON 감사 보고서 디렉토리를 통합 분석합니다.
+  --profile <프로파일>         진단 프로파일 선택: patch | kisa | cis | all (콤마 조합 가능).
   --workers <N>                원격 보안 권고 병렬 조회 워커 수 (기본값: 4, 범위: 1 ~ 16).
   --config <경로>              설정 파일(config.json) 경로 지정.
   --history-dir <경로>         로컬 감사 이력 저장 디렉토리 지정.

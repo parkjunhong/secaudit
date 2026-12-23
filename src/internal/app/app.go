@@ -1002,6 +1002,8 @@ func (a *App) dispatchAction(ctx context.Context, act input.Action) bool {
 		a.switchTab(ui.TabHistory)
 	case input.ActionTab5:
 		a.switchTab(ui.TabExport)
+	case input.ActionTab6:
+		a.switchTab(ui.TabCompliance)
 	case input.ActionSwitchPane:
 		a.state.FocusRight = !a.state.FocusRight
 	case input.ActionMoveUp:
@@ -2280,7 +2282,7 @@ func (a *App) jumpToDefaultExportDir() {
 
 // cycleTab은 탭을 이전(-1)·다음(+1)으로 순환 이동합니다 (양 끝에서 반대편으로 이어짐).
 func (a *App) cycleTab(delta int) {
-	const tabCount = 5
+	const tabCount = 6
 	next := (int(a.state.ActiveTab) + delta%tabCount + tabCount) % tabCount
 	a.switchTab(ui.TabID(next))
 }
