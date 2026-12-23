@@ -21,6 +21,7 @@ import (
 	"github.com/parkjunhong/secaudit/src/internal/advisory"
 	"github.com/parkjunhong/secaudit/src/internal/changelog"
 	"github.com/parkjunhong/secaudit/src/internal/offlinedb"
+	"github.com/parkjunhong/secaudit/src/internal/policy"
 	"github.com/parkjunhong/secaudit/src/internal/risk"
 	"github.com/parkjunhong/secaudit/src/internal/runtimecheck"
 	"github.com/parkjunhong/secaudit/src/internal/sysenv"
@@ -37,6 +38,7 @@ type Request struct {
 	CheckRestart   bool
 	DBPath         string
 	DBStaleDays    int
+	PolicyPath     string
 }
 
 // ProgressEvent는 Headless CLI 스피너 또는 TUI 실시간 스캔 패널에 전달되는 진행 이벤트입니다.
@@ -605,6 +607,48 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 			Package:        f.Package,
 			RuntimeExposed: exposed,
 		}, dbSnap)
+	}
+
+	// [3.7단계] Policy-as-Code 평가 (--policy)
+	if strings.TrimSpace(req.PolicyPath) != "" {
+		pol, pErr := policy.LoadFile(req.PolicyPath)
+		if pErr != nil {
+			return nil, pErr
+		}
+		inputs := make([]policy.FindingInput, len(report.Findings))
+		for i, f := range report.Findings {
+			isKEV := f.Risk != nil && f.Risk.KEV
+			inputs[i] = policy.FindingInput{
+				Index:    i,
+				Advisory: f.Advisory,
+				Package:  f.Package,
+				Severity: f.Severity,
+				Status:   f.Status,
+				CVEs:     f.CVEs,
+				IsKEV:    isKEV,
+			}
+		}
+		rebootReq := report.RestartStatus != nil && report.RestartStatus.Kernel.RebootRequired
+		polRes, actions := policy.Evaluate(pol, req.PolicyPath, inputs, rebootReq, time.Now().UTC())
+		for _, act := range actions {
+			f := &report.Findings[act.FindingIndex]
+			f.Status = act.NewStatus
+			if act.Expired {
+				f.StatusText = "조치 필요 (예외 승인 만료로 자동 복원)"
+			} else if act.NewStatus == advisory.StatusWaived {
+				f.StatusText = "예외 승인 (정책 Waiver 적용)"
+			}
+			if f.Waiver == nil {
+				f.Waiver = &Waiver{}
+			}
+			f.Waiver.Reason = act.Rule.Reason
+			f.Waiver.Until = act.Rule.ExpiresAt
+			f.Waiver.Waived = !act.Expired && act.NewStatus == advisory.StatusWaived
+			if act.Rule.Ticket != "" && f.Waiver.AuditorNote == "" {
+				f.Waiver.AuditorNote = fmt.Sprintf("Policy Ticket: %s", act.Rule.Ticket)
+			}
+		}
+		report.PolicyResult = polRes
 	}
 
 	report.Metadata.DurationMS = time.Since(start).Milliseconds()
