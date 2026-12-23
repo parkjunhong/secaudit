@@ -2,7 +2,11 @@
 
 > **OS 패키지 · 보안 권고(USN/DSA/DLA/RHSA/RLSA/ALSA/SUSE/ASA/CVE) 정밀 패치 감사 · 능동 스캔 · 증적 관리 Hybrid CLI + Interactive TUI 도구 (Go)**
 
-`secaudit`은 기존 Python 기반 `patch-info`의 실전 감사 엔진(**벤더 권고 버전 비교 + 블록 단위 체인지로그 증적 추출 + Read-Only 절대 안전성**)을 Go 단일 정적 바이너리(`CGO_ENABLED=0`)로 전환하고, **능동적 전체 시스템 스캔, 5탭 Interactive TUI 워크벤치, SHA-256 무결성 이력/Diff, 6종 다중 포맷 보고서 Export**를 통합한 보안 점검 도구입니다.
+`secaudit`은 기존 Python 기반 `patch-info`의 실전 감사 엔진(**벤더 권고 버전 비교 + 블록 단위 체인지로그 증적 추출 + Read-Only 절대 안전성**)을 Go 단일 정적 바이너리(`CGO_ENABLED=0`)로 전환하고, **능동 전체 스캔 · 폐쇄망 오프라인 DB(KEV/EPSS) · 미재시작 프로세스/커널 탐지 · Policy-as-Code · Ed25519 증적 서명 · KISA/CIS 42개 OS 컴플라이언스 · FIM/TLS/시크릿/SBOM/컨테이너 · Agentless SSH Fleet · 6탭 Interactive TUI 워크벤치 · 9종 포맷 Export**를 통합한 올인원 보안 감사 플랫폼입니다.
+
+![secaudit Interactive TUI 워크벤치](docs/assets/tui-findings-overview.png)
+
+> 📖 **TUI 상단 메뉴 · 6개 탭별 상세 사용법(스크린샷 포함)**은 **[TUI 사용자 가이드](docs/guides/02-tui-user-guide.md)**를, **Phase 2A~5 실전 CLI 명령어와 설정 샘플**은 **[CLI 실전 운영 가이드](docs/guides/03-cli-enterprise-guide.md)**를 참조하세요.
 
 ---
 
@@ -10,7 +14,7 @@
 
 1. **Hybrid CLI + Interactive TUI 아키텍처**
    - **Headless CLI**: Cron, Ansible, CI/CD(`--fail-on`), SSH 일괄 수집을 위한 무인 배치 모드와 기존 `patch-info` Long Option 100% 하위 호환.
-   - **Interactive TUI 워크벤치 (`tcell/v2`)**: 5개 탭(`[1] Findings`, `[2] Packages`, `[3] New Audit`, `[4] History & Diff`, `[5] Export`), 좌우 Split-Pane 상세(탭별 폭 기억·최대화·경계선 드래그), 폭에 맞춰 줄어드는 탭 바, 체인지로그 CVE 하이라이트, 감사자 소견/예외(Waiver) 편집, 4종 TrueColor 테마, 한글 2벌식 자모 단축키, 마우스 클릭/휠, 로컬+OSC52 클립보드 복사.
+   - **Interactive TUI 워크벤치 (`tcell/v2`)**: 6개 탭(`[1] Findings`, `[2] Packages`, `[3] New Audit`, `[4] History & Diff`, `[5] Export`, `[6] Compliance`), 좌우 Split-Pane 상세(탭별 폭 기억·최대화·경계선 드래그), 반응형 탭 바, 8종 필터(`🔥 KEV` 포함)·5종 정렬(`위험도순` 포함), 체인지로그 CVE 하이라이트, 감사자 소견/예외(Waiver) 편집, 4종 TrueColor 테마, 한글 2벌식 자모 단축키, 마우스 클릭/휠, 로컬+OSC52 클립보드 복사.
 2. **순수 Go 네이티브 버전 비교 엔진 (Zero-Subprocess)**
    - 외부 프로세스(`dpkg --compare-versions`, `vercmp`) 호출 없이 인메모리로 Debian(`epoch:upstream-debian`, `~`), RPM(`EVR`, `~`, `^`), Alpine(`apk`), Arch(`alpm`) 버전을 고속 비교합니다.
    - 커널 다중 버전 공존 시 최신 설치 버전(`max`) 판별 및 바이너리·소스 패키지 1회 매핑 캐시를 계승합니다.
@@ -22,12 +26,15 @@
    - **Arch Linux**: Arch Security Tracker API (`ASA`/`AVG`/`CVE`) + `arch-audit` 폴백
    - **Alpine Linux**: Alpine Secfixes JSON + `apk version`
    - **macOS**: `softwareupdate` 및 Homebrew 연동
-4. **감사 증적 · 무결성 · 시점 간 Diff · 6종 Export**
-   - 표준 `AuditReport v1` JSON 스키마 + 본문 위변조 검증용 **SHA-256 무결성 해시**
-   - 파일 기반 로컬 이력 저장소 (`~/.local/share/secaudit/history/`) 및 시점 간 비교(`+신규`, `-해결`, `=미조치지속 N일`)
-   - **6종 Export**: `TXT` (요약 우선 순서 호환), `JSON`, 단일 자립형 `HTML` 대시보드, `Markdown`, Excel 호환 `CSV`(UTF-8 BOM), `SARIF 2.1.0`
-5. **Read-Only 절대 안전성 및 폐쇄망(`--offline`) 지원**
-   - 대상 서버의 패키지나 설정을 절대 변경하지 않으며, 일반(Non-root) 계정에서도 정상 동작합니다.
+4. **감사 증적 · 거버넌스 · KISA/CIS 컴플라이언스 · 9종 Export**
+   - 표준 `AuditReport v2.0` JSON 스키마(`v1.x` 역방향 호환) + **SHA-256 무결성 해시** + 선택적 **Ed25519 디지털 서명** 및 통합 감사 증적 번들(`--bundle-evidence`)
+   - **Policy-as-Code (`policy.yaml`)** 차단 게이트·Waiver 만료 자동 복원, **KISA/CIS 6대 도메인 42개 항목** OS 하드닝 진단 및 종합 보안 점수(`0~100`, `A+~F`)
+   - 파일 기반 로컬 이력 저장소 (`~/.local/share/secaudit/history/`), 시점 간 Diff(`+신규`, `-해결`, `=미조치지속 N일`) 및 다중 호스트 통합 분석(`--aggregate`, `--inventory`)
+   - **9종 Export**: `TXT`, `JSON`, 자립형 `HTML` 대시보드, `Markdown`, Excel 호환 `CSV`, `SARIF 2.1.0`, **`CycloneDX 1.5`**, **`SPDX 2.3`**, **`Prometheus (.prom)`**
+5. **폐쇄망(`--offline`) · 런타임·공급망 보안 & Read-Only 절대 안전성**
+   - Air-gapped 오프라인 DB 번들(`.tar.gz` + `.sha256`), CISA KEV + EPSS 실효 위험 점수(`0~100`, `P0~P3`), 패치 후 미재시작 프로세스·커널 탐지(`--check-restart`)
+   - FIM-Lite(`--fim-init`/`--fim-check`), TLS/X.509 인증서(`--cert-dirs`), 시크릿·키 노출(원문 절대 마스킹), 앱 Lockfile 5종(`--scan-path`), 로컬 Docker/Podman 컨테이너 보안 진단(`--check-containers`)
+   - 대상 서버의 패키지나 설정을 절대 변경하지 않으며, Non-root 계정 실행 시 권한 부족 항목은 `permission_required`로 안전 분리합니다.
 
 ---
 
@@ -35,7 +42,7 @@
 
 | 조작 | 동작 |
 |------|------|
-| `1`~`5` / `Shift+Tab` / `Ctrl+PgUp`·`Ctrl+PgDn` / 탭 바 위 마우스 휠 | 탭 이동 (`Shift+Tab`·`Ctrl+PgUp`은 이전, `Ctrl+PgDn`은 다음 탭, 양 끝에서 순환) |
+| `1`~`6` / `Shift+Tab` / `Ctrl+PgUp`·`Ctrl+PgDn` / 탭 바 위 마우스 휠 | 6개 탭 이동 (`[1] Findings` ~ `[6] Compliance`, 양 끝에서 순환) |
 | `Tab` | 좌측 목록 ↔ 우측 상세 패널 포커스 전환 (탭마다 기억) |
 | `Shift+←→` / `[` `]` | 좌·우 패널 폭 조절 (탭별로 저장, 마지막 입력 후 약 0.7초 뒤 한 번만 저장) |
 | 경계선 드래그 | 패널 폭 조절. 마우스를 올리면 경계선이 초록색 굵은 선(`┃`)과 `◀▶` 손잡이로 강조되고, 드래그 중에는 노란색과 `좌 45% │ 우 55%` 라벨이 표시됩니다. |
@@ -43,9 +50,10 @@
 | `z` (한글 자판 `ㅋ`) | 포커스된 패널 최대화·복원 (`Esc`로도 복원, 최대화 중 `Tab`으로 좌우 전환) |
 
 - 터미널 폭이 **54칸 미만**이면 패널을 하나만 표시하고 `Tab`으로 좌·우를 전환합니다.
-- 탭 라벨은 폭에 맞춰 `[4] History & Diff (3)` → `4 History 3` → `4 Hist` → `4`(활성 탭만 이름 표시) 순으로 줄어들어 40칸에서도 다섯 탭이 모두 보입니다.
+- 탭 라벨은 폭에 맞춰 `[4] History & Diff (3)` → `4 History 3` → `4 Hist` → `4`(활성 탭만 이름 표시) 순으로 줄어들어 40칸에서도 여섯 탭이 모두 보입니다.
 - 경계선 위 마우스 커서는 `pointer_shape`(`auto`/`off`, [secaudit.conf(5)](man/man5/secaudit.conf.5))에 따라 OSC 22로 좌우 화살표(↔)가 되며, 지원하지 않는 터미널(GNOME Terminal·Terminator 등 VTE 계열, Tabby)에서는 무시되고 위의 경계선 강조만 표시됩니다. tmux·GNU screen·리눅스 콘솔에서는 전송하지 않습니다.
-- GNOME Terminal 등 일부 터미널은 `Ctrl+PgUp`/`Ctrl+PgDn`을 터미널 탭 전환에 사용하므로, 이 경우 `Shift+Tab`이나 `1`~`5`, 탭 바 마우스 휠을 사용하세요.
+- GNOME Terminal 등 일부 터미널은 `Ctrl+PgUp`/`Ctrl+PgDn`을 터미널 탭 전환에 사용하므로, 이 경우 `Shift+Tab`이나 `1`~`6`, 탭 바 마우스 휠을 사용하세요.
+- 상단 헤더 배지, 8종 필터 바(`🔥 KEV` 포함), 5종 정렬(`위험도순` 포함) 및 각 탭별 상세 화면 가이드는 **[TUI 사용자 가이드](docs/guides/02-tui-user-guide.md)**를 참조하세요.
 
 ## ⚙️ CLI 옵션 명세 (Long Option 전용)
 
@@ -59,7 +67,7 @@
 | `--view` | `<파일\|ID>` | 저장된 JSON 보고서(로컬 이력 또는 타 서버 수집본) 열람 |
 | `--diff` | `<old> <new>` | 두 시점 감사 보고서 간 취약점 변화 비교 |
 | `--history` | 없음 | 로컬 저장소 감사 스냅샷 목록 출력 |
-| `--format` | `<포맷>` | 출력 포맷: `txt`, `json`, `html`, `md`, `csv`, `sarif` (기본값: `txt`) |
+| `--format` | `<포맷>` | 출력 포맷: `txt`, `json`, `html`, `md`, `csv`, `sarif`, `cyclonedx`, `spdx`, `prom` (기본값: `txt`) |
 | `--output` | `<경로>` | 보고서 파일 저장 (`txt`는 요약 우선 순서 자동 배치) |
 | `--save` | 없음 | 점검 결과를 로컬 이력 저장소에 SHA-256 무결성과 함께 저장 |
 | `--fail-on` | `<심각도>` | 미조치 취약점 발견 시 종료 코드 `2` 반환 (`critical`\|`high`\|`medium`\|`low`\|`any`) |
@@ -114,6 +122,16 @@ secaudit --diff ./20261201.json ./20261217.json
 
 # 6) CI/CD 파이프라인 심각도 게이트 (High 이상 미조치 시 종료 코드 2)
 secaudit --scan --format sarif --output ./secaudit.sarif --fail-on high
+
+# 7) KISA/CIS OS 컴플라이언스 + 미재시작 점검 + Policy-as-Code + Ed25519 증적 번들
+sudo secaudit --scan --profile all --check-restart \
+  --policy ~/.config/secaudit/policy.yaml \
+  --sign ~/.config/secaudit/audit.key \
+  --bundle-evidence ./audit-evidence.tar.gz
+
+# 8) 호스트+앱 SBOM 생성 및 Agentless SSH Fleet 일괄 감사
+secaudit --scan --scan-path ./my-app --format cyclonedx --output ./sbom.cdx.json
+secaudit --inventory ./hosts.yaml --format html --output ./fleet-dashboard.html
 ```
 
 ---
@@ -133,7 +151,9 @@ make verify-bundle   # 번들 구조·버전·SHA256 무결성 검증
 향후 `secaudit`의 보안 기능 강화 방향(`v1.1.0` ~ `v3.0.0`)과 아키텍처 상세 설계는 [`docs/`](docs/README.md) 디렉토리에서 관리합니다.
 
 - **[문서 허브](docs/README.md)** — 전체 문서 인덱스 및 버전별 진화 요약
-- **[보안 강화 로드맵 및 개발계획서](docs/roadmap/01-security-enhancement-roadmap.md)** — Air-gapped 오프라인 DB, KEV/EPSS, 미재시작 프로세스 탐지, Policy-as-Code, Ed25519 서명, KISA/CIS 컴플라이언스, FIM/인증서/SBOM, Agentless Fleet 단계별 계획
+- **[Interactive TUI 사용자 가이드](docs/guides/02-tui-user-guide.md)** — 상단 헤더 배지, 6개 탭별 상세 사용법·스크린샷, 8종 필터, 5종 정렬, 전체 단축키(한글 자모 포함)
+- **[CLI 실전 운영 가이드](docs/guides/03-cli-enterprise-guide.md)** — 폐쇄망 오프라인 DB, `policy.yaml`, Ed25519 서명, KISA/CIS, FIM/TLS/시크릿/SBOM/컨테이너, SSH Fleet, Prometheus/Webhook
+- **[보안 강화 로드맵 및 개발계획서](docs/roadmap/01-security-enhancement-roadmap.md)** — `v1.1.0` ~ `v3.0.0` 마스터 개발계획서
 - **[KISA / CIS OS 컴플라이언스 카탈로그](docs/roadmap/02-compliance-catalog-kisa-cis.md)** — 6대 도메인 42개 OS 하드닝 점검 항목 명세
 - **[확장 모듈 아키텍처 설계서](docs/architecture/01-extensible-module-architecture.md)** — `AuditModule`, 오프라인 DB, 위험 점수, 정책·서명 기술 설계
 - **[릴리스 및 `sciectl` 연동 가이드](docs/guides/01-release-and-sciectl-integration.md)** — 릴리스 절차, `.release` 매니페스트 및 폐쇄망 운영
