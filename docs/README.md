@@ -15,6 +15,8 @@
 | **컴플라이언스 명세** | [02-compliance-catalog-kisa-cis.md](roadmap/02-compliance-catalog-kisa-cis.md) | `v2.0.0` OS 하드닝·컴플라이언스 점검 항목 카탈로그 (KISA 주요정보통신기반시설 Linux & CIS Benchmark 매핑, Non-root 저하 정책) |
 | **기술 아키텍처** | [01-extensible-module-architecture.md](architecture/01-extensible-module-architecture.md) | `AuditModule` 플러그인 구조, Air-gapped 오프라인 DB 번들, KEV/EPSS 위험 점수, Policy-as-Code, Ed25519 증적 서명 설계서 |
 | **운영 · 배포 가이드** | [01-release-and-sciectl-integration.md](guides/01-release-and-sciectl-integration.md) | GitHub Release 태그 발행 절차, `shellscripts` 내 `sciectl` `.release` 연동 및 폐쇄망 반입·운영 가이드 |
+| **TUI 사용자 가이드** | [02-tui-user-guide.md](guides/02-tui-user-guide.md) | Interactive TUI 상단 헤더 배지, 6개 탭별 상세 사용법 및 스크린샷, 8종 필터, 5종 정렬, 전체 단축키(한글 자모 포함) |
+| **CLI 실전 운영 가이드** | [03-cli-enterprise-guide.md](guides/03-cli-enterprise-guide.md) | 폐쇄망 오프라인 DB, `policy.yaml`, Ed25519 서명·증적 번들, KISA/CIS, FIM/TLS/시크릿/SBOM/컨테이너, SSH Fleet, Prometheus/Webhook |
 
 ---
 
