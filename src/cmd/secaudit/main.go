@@ -24,6 +24,7 @@ import (
 	"github.com/parkjunhong/secaudit/src/internal/changelog"
 	"github.com/parkjunhong/secaudit/src/internal/config"
 	"github.com/parkjunhong/secaudit/src/internal/evidence"
+	"github.com/parkjunhong/secaudit/src/internal/fim"
 	"github.com/parkjunhong/secaudit/src/internal/history"
 	"github.com/parkjunhong/secaudit/src/internal/offlinedb"
 	"github.com/parkjunhong/secaudit/src/internal/report"
@@ -207,6 +208,22 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 		return nil
 	}
 
+	// 0.05) FIM 기준선 스냅샷 초기화 (--fim-init)
+	if len(opts.FIMInitDirs) > 0 {
+		blPath := config.ResolveDefaultFIMBaselinePath()
+		bl, fErr := fim.InitBaseline(blPath, opts.FIMInitDirs)
+		if fErr != nil {
+			if _, wErr := fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m FIM 기준선 생성 실패: %v\n", fErr); wErr != nil {
+				return &exitError{code: 1, err: fErr}
+			}
+			return &exitError{code: 1, err: fErr}
+		}
+		if _, err := fmt.Fprintf(stdout, "FIM 기준선 스냅샷 생성 완료 (%s, 파일 %d개)\n", blPath, len(bl.Files)); err != nil {
+			return &exitError{code: 1, err: err}
+		}
+		return nil
+	}
+
 	// 0.1) Ed25519 키쌍 생성 (--keygen)
 	if opts.KeygenPath != "" {
 		pubPath, keyID, kErr := evidence.GenerateKeyPair(opts.KeygenPath)
@@ -380,17 +397,23 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 	spinner.Start("보안 감사 초기화 중")
 
 	rep, runErr := engine.Run(ctx, audit.Request{
-		TargetPackages: opts.TargetPackages,
-		OSSNumbers:     opts.OSSNumbers,
-		ScanAll:        opts.ScanAll,
-		Online:         onlineMode,
-		Verbose:        opts.Verbose,
-		MaxWorkers:     workers,
-		CheckRestart:   opts.CheckRestart,
-		DBPath:         dbDir,
-		DBStaleDays:    cfg.DBStaleDays,
-		PolicyPath:     opts.PolicyPath,
-		Profiles:       opts.Profiles,
+		TargetPackages:  opts.TargetPackages,
+		OSSNumbers:      opts.OSSNumbers,
+		ScanAll:         opts.ScanAll,
+		Online:          onlineMode,
+		Verbose:         opts.Verbose,
+		MaxWorkers:      workers,
+		CheckRestart:    opts.CheckRestart,
+		DBPath:          dbDir,
+		DBStaleDays:     cfg.DBStaleDays,
+		PolicyPath:      opts.PolicyPath,
+		Profiles:        opts.Profiles,
+		FIMCheck:        opts.FIMCheck,
+		FIMBaselinePath: config.ResolveDefaultFIMBaselinePath(),
+		CertDirs:        opts.CertDirs,
+		SecretDirs:      opts.SecretDirs,
+		ScanPath:        opts.ScanPath,
+		CheckContainers: opts.CheckContainers,
 	}, func(pev audit.ProgressEvent) {
 		if pev.Label != "" {
 			spinner.UpdateLabel(pev.Label)

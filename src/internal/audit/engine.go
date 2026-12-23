@@ -19,28 +19,39 @@ import (
 	"time"
 
 	"github.com/parkjunhong/secaudit/src/internal/advisory"
+	"github.com/parkjunhong/secaudit/src/internal/certcheck"
 	"github.com/parkjunhong/secaudit/src/internal/changelog"
 	"github.com/parkjunhong/secaudit/src/internal/compliance"
+	"github.com/parkjunhong/secaudit/src/internal/containercheck"
+	"github.com/parkjunhong/secaudit/src/internal/fim"
+	"github.com/parkjunhong/secaudit/src/internal/lockfile"
 	"github.com/parkjunhong/secaudit/src/internal/offlinedb"
 	"github.com/parkjunhong/secaudit/src/internal/policy"
 	"github.com/parkjunhong/secaudit/src/internal/risk"
 	"github.com/parkjunhong/secaudit/src/internal/runtimecheck"
+	"github.com/parkjunhong/secaudit/src/internal/secretcheck"
 	"github.com/parkjunhong/secaudit/src/internal/sysenv"
 )
 
 // Request는 1회 보안 감사 실행 입력 명세입니다.
 type Request struct {
-	TargetPackages []string
-	OSSNumbers     []string
-	ScanAll        bool
-	Online         bool
-	Verbose        bool
-	MaxWorkers     int
-	CheckRestart   bool
-	DBPath         string
-	DBStaleDays    int
-	PolicyPath     string
-	Profiles       []string
+	TargetPackages  []string
+	OSSNumbers      []string
+	ScanAll         bool
+	Online          bool
+	Verbose         bool
+	MaxWorkers      int
+	CheckRestart    bool
+	DBPath          string
+	DBStaleDays     int
+	PolicyPath      string
+	Profiles        []string
+	FIMCheck        bool
+	FIMBaselinePath string
+	CertDirs        []string
+	SecretDirs      []string
+	ScanPath        string
+	CheckContainers bool
 }
 
 // ProgressEvent는 Headless CLI 스피너 또는 TUI 실시간 스캔 패널에 전달되는 진행 이벤트입니다.
@@ -463,6 +474,71 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 		})
 	}
 
+	// [2.4단계] Phase 4: FIM-Lite / TLS 인증서 / 시크릿 / Lockfile / 컨테이너 진단
+	if req.FIMCheck {
+		emit(ProgressEvent{Phase: "fim", Label: "파일 무결성(FIM-Lite) 검증 중"})
+		for _, it := range fim.VerifyPackages(ctx, e.Runner, osInfo.PkgMgr) {
+			report.Findings = append(report.Findings, Finding{
+				Module: "fim", Advisory: it.ID, TitleShort: it.Detail, TitleFull: it.Detail,
+				Status: advisory.StatusActionRequired, OriginalStatus: advisory.StatusActionRequired,
+				StatusText: "무결성 불일치", Severity: it.Severity, Package: it.Path,
+				Sources: []string{"fim (package verify)"},
+			})
+		}
+		if req.FIMBaselinePath != "" {
+			if blItems, blErr := fim.CheckBaseline(req.FIMBaselinePath); blErr == nil {
+				for _, it := range blItems {
+					report.Findings = append(report.Findings, Finding{
+						Module: "fim", Advisory: it.ID, TitleShort: it.Detail, TitleFull: it.Detail,
+						Status: advisory.StatusActionRequired, OriginalStatus: advisory.StatusActionRequired,
+						StatusText: "기준선 변조 감지", Severity: it.Severity, Package: it.Path,
+						Sources: []string{"fim (baseline)"},
+					})
+				}
+			}
+		}
+	}
+	if len(req.CertDirs) > 0 {
+		emit(ProgressEvent{Phase: "cert", Label: "TLS / X.509 인증서 보안 점검 중"})
+		for _, is := range certcheck.ScanDirs(req.CertDirs, start.UTC()) {
+			report.Findings = append(report.Findings, Finding{
+				Module: "cert", Advisory: is.ID, TitleShort: is.Detail, TitleFull: is.Detail,
+				Status: advisory.StatusActionRequired, OriginalStatus: advisory.StatusActionRequired,
+				StatusText: "인증서 보안 조치 필요", Severity: is.Severity, Package: is.Path,
+				Sources: []string{"certcheck (x509)"},
+			})
+		}
+	}
+	if len(req.SecretDirs) > 0 {
+		emit(ProgressEvent{Phase: "secret", Label: "시크릿/개인키 권한 노출 점검 중 (마스킹 적용)"})
+		for _, sf := range secretcheck.ScanDirs(req.SecretDirs) {
+			report.Findings = append(report.Findings, Finding{
+				Module: "secret", Advisory: sf.ID, TitleShort: sf.Detail, TitleFull: sf.Detail,
+				Status: advisory.StatusActionRequired, OriginalStatus: advisory.StatusActionRequired,
+				StatusText: "시크릿/키 노출 경고", Severity: sf.Severity, Package: sf.Path,
+				Sources: []string{"secretcheck (" + sf.Rule + ")"},
+			})
+		}
+	}
+	if strings.TrimSpace(req.ScanPath) != "" {
+		emit(ProgressEvent{Phase: "lockfile", Label: "애플리케이션 Lockfile 의존성 스캔 중"})
+		if appPkgs, lErr := lockfile.ScanPath(req.ScanPath); lErr == nil && len(appPkgs) > 0 {
+			report.Packages = append(report.Packages, appPkgs...)
+		}
+	}
+	if req.CheckContainers || hasProfile(req.Profiles, "container") {
+		emit(ProgressEvent{Phase: "container", Label: "로컬 컨테이너(Docker/Podman) 보안 설정 진단 중"})
+		cIssues, rtBin := containercheck.Check(ctx, e.Runner)
+		for _, ci := range cIssues {
+			report.Findings = append(report.Findings, Finding{
+				Module: "container", Advisory: ci.ID, TitleShort: ci.Detail, TitleFull: ci.Detail,
+				Status: advisory.StatusActionRequired, OriginalStatus: advisory.StatusActionRequired,
+				StatusText: "컨테이너 설정 개선 필요", Severity: ci.Severity, Package: ci.Container,
+				Sources: []string{"containercheck (" + rtBin + ")"}, Remediation: ci.Remediation,
+			})
+		}
+	}
+
 	// [2.5단계] 원격 미확정/오프라인 항목에 대한 로컬 체인지로그 2차 교차 검증
 	clCache := make(map[string]struct {
 		text string
@@ -778,6 +854,16 @@ func hasComplianceProfile(profiles []string) bool {
 	for _, p := range profiles {
 		pl := strings.ToLower(strings.TrimSpace(p))
 		if pl == "kisa" || pl == "cis" || pl == "all" || pl == "compliance" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasProfile(profiles []string, target string) bool {
+	for _, p := range profiles {
+		pl := strings.ToLower(strings.TrimSpace(p))
+		if pl == "all" || pl == strings.ToLower(target) {
 			return true
 		}
 	}

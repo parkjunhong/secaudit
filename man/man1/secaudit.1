@@ -95,6 +95,24 @@ Ed25519 증적 서명 키쌍(개인키 0600 + .pub)을 생성합니다.
 .BI \-\-profile " <patch|kisa|cis|all>"
 진단 프로파일을 선택합니다 (콤마 조합 가능, 기본값: patch).
 .TP
+.BI \-\-fim-init " <경로...>"
+FIM-Lite 기준선 해시 스냅샷을 생성합니다.
+.TP
+.B \-\-fim-check
+패키지 무결성(dpkg/rpm verify) 및 FIM 기준선 변조를 점검합니다.
+.TP
+.BI \-\-cert-dirs " <경로...>"
+TLS/X.509 인증서 점검 디렉토리를 지정합니다.
+.TP
+.BI \-\-secret-dirs " <경로...>"
+시크릿 및 SSH 개인키 노출을 점검할 디렉토리를 지정합니다 (원문 마스킹).
+.TP
+.BI \-\-scan-path " <디렉토리>"
+애플리케이션 Lockfile 의존성을 스캔합니다.
+.TP
+.B \-\-check-containers
+로컬 Docker/Podman 컨테이너 보안 설정을 Read-Only로 진단합니다.
+.TP
 .BI \-\-workers " <N>"
 병렬 원격 권고 조회 워커 수를 지정합니다 (1~16, 기본값: 4).
 .TP

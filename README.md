@@ -76,7 +76,13 @@
 | `--pubkey` | `<공개키>` | `--verify-report` 검증용 공개키 경로 |
 | `--bundle-evidence` | `<경로>` | 다중 포맷 + 체인지로그 + `SHA256SUMS` (+ `.sig`) 감사 증적 번들(`.tar.gz`) 생성 |
 | `--aggregate` | `<디렉토리>` | 다중 호스트 JSON 감사 보고서 통합 분석 |
-| `--profile` | `<프로파일>` | 진단 프로파일 선택: `patch`, `kisa`, `cis`, `all` (콤마 조합 가능) |
+| `--profile` | `<프로파일>` | 진단 프로파일 선택: `patch`, `kisa`, `cis`, `container`, `all` (콤마 조합 가능) |
+| `--fim-init` | `<경로...>` | FIM-Lite 기준선 해시 스냅샷 생성 |
+| `--fim-check` | 없음 | 패키지 무결성(`dpkg`/`rpm`) 및 FIM 기준선 변조 점검 |
+| `--cert-dirs` | `<경로...>` | TLS/X.509 인증서 보안 점검 디렉토리 지정 |
+| `--secret-dirs` | `<경로...>` | 시크릿/SSH 개인키 노출 점검 디렉토리 지정 (원문 마스킹) |
+| `--scan-path` | `<디렉토리>` | 앱 Lockfile(`go.mod`/`npm`/`pip`/`maven`/`cargo`) 의존성 스캔 |
+| `--check-containers` | 없음 | 로컬 Docker/Podman 컨테이너 보안 설정 Read-Only 진단 |
 | `--workers` | `<N>` | 병렬 권고 조회 워커 수 (`1`~`16`, 기본값: `4`) |
 | `--config` | `<경로>` | 설정 파일(`config.json`) 경로 지정 |
 | `--history-dir` | `<경로>` | 로컬 이력 저장 디렉토리 지정 |

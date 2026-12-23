@@ -22,7 +22,7 @@ import (
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.3"
+const FileVersion = "2026.12.23.4"
 
 // 빌드 시 -ldflags로 주입되는 버전 메타데이터입니다.
 var (
@@ -48,39 +48,45 @@ var tokenSplitRe = regexp.MustCompile(`[,|\s]+`)
 
 // CLIOptions는 Long Option 전용 파싱 결과입니다.
 type CLIOptions struct {
-	TargetPackages []string
-	OSSNumbers     []string
-	ShowChangelog  bool
-	ScanAll        bool
-	TUI            bool
-	ViewTarget     string
-	DiffOld        string
-	DiffNew        string
-	ListHistory    bool
-	Format         string
-	OutputFile     string
-	SaveHistory    bool
-	FailOn         string
-	Workers        *int
-	Offline        bool
-	ConfigPath     string
-	HistoryDir     string
-	DBSync         bool
-	DBExportPath   string
-	DBImportPath   string
-	DBPath         string
-	CheckRestart   bool
-	PolicyPath     string
-	KeygenPath     string
-	SignKeyPath    string
-	VerifyReport   string
-	PubKeyPath     string
-	BundleEvidence string
-	AggregateDir   string
-	Profiles       []string
-	Verbose        bool
-	Version        bool
-	Help           bool
+	TargetPackages  []string
+	OSSNumbers      []string
+	ShowChangelog   bool
+	ScanAll         bool
+	TUI             bool
+	ViewTarget      string
+	DiffOld         string
+	DiffNew         string
+	ListHistory     bool
+	Format          string
+	OutputFile      string
+	SaveHistory     bool
+	FailOn          string
+	Workers         *int
+	Offline         bool
+	ConfigPath      string
+	HistoryDir      string
+	DBSync          bool
+	DBExportPath    string
+	DBImportPath    string
+	DBPath          string
+	CheckRestart    bool
+	PolicyPath      string
+	KeygenPath      string
+	SignKeyPath     string
+	VerifyReport    string
+	PubKeyPath      string
+	BundleEvidence  string
+	AggregateDir    string
+	Profiles        []string
+	FIMInitDirs     []string
+	FIMCheck        bool
+	CertDirs        []string
+	SecretDirs      []string
+	ScanPath        string
+	CheckContainers bool
+	Verbose         bool
+	Version         bool
+	Help            bool
 }
 
 // HasHeadlessQuery는 TUI 대신 Headless CLI 동작을 트리거하는 조회/실행 옵션이 지정되었는지 반환합니다.
@@ -99,6 +105,12 @@ func (o *CLIOptions) HasHeadlessQuery() bool {
 		o.KeygenPath != "" ||
 		o.VerifyReport != "" ||
 		o.AggregateDir != "" ||
+		len(o.FIMInitDirs) > 0 ||
+		o.FIMCheck ||
+		len(o.CertDirs) > 0 ||
+		len(o.SecretDirs) > 0 ||
+		o.ScanPath != "" ||
+		o.CheckContainers ||
 		hasComplianceProfileCLI(o.Profiles)
 }
 
@@ -413,12 +425,46 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 			for _, tok := range SplitTokens([]string{v}, false) {
 				tl := strings.ToLower(tok)
 				switch tl {
-				case "patch", "kisa", "cis", "all", "compliance":
+				case "patch", "kisa", "cis", "all", "compliance", "container":
 					opts.Profiles = append(opts.Profiles, tl)
 				default:
-					return nil, fmt.Errorf("--profile 값은 patch|kisa|cis|all 중 하나여야 합니다 (%s): %w", tok, ErrInvalidOptionValue)
+					return nil, fmt.Errorf("--profile 값은 patch|kisa|cis|container|all 중 하나여야 합니다 (%s): %w", tok, ErrInvalidOptionValue)
 				}
 			}
+		case "--fim-init":
+			vals, err := nextMulti()
+			if err != nil {
+				return nil, err
+			}
+			opts.FIMInitDirs = append(opts.FIMInitDirs, SplitTokens(vals, false)...)
+		case "--fim-check":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.FIMCheck = true
+		case "--cert-dirs":
+			vals, err := nextMulti()
+			if err != nil {
+				return nil, err
+			}
+			opts.CertDirs = append(opts.CertDirs, SplitTokens(vals, false)...)
+		case "--secret-dirs":
+			vals, err := nextMulti()
+			if err != nil {
+				return nil, err
+			}
+			opts.SecretDirs = append(opts.SecretDirs, SplitTokens(vals, false)...)
+		case "--scan-path":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.ScanPath = strings.TrimSpace(v)
+		case "--check-containers":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.CheckContainers = true
 		default:
 			return nil, fmt.Errorf("%w: %s", ErrInvalidOption, arg)
 		}
@@ -438,7 +484,7 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 		return nil, fmt.Errorf("--verify-report 옵션은 --pubkey <공개키> 옵션과 함께 사용해야 합니다: %w", ErrInvalidOptionValue)
 	}
 	if opts.Format != "" && !config.IsValidFormat(opts.Format) {
-		return nil, fmt.Errorf("--format 값은 txt|json|html|md|csv|sarif 중 하나여야 합니다 (%s): %w", opts.Format, ErrInvalidOptionValue)
+		return nil, fmt.Errorf("--format 값은 txt|json|html|md|csv|sarif|cyclonedx|spdx 중 하나여야 합니다 (%s): %w", opts.Format, ErrInvalidOptionValue)
 	}
 	if opts.FailOn != "" {
 		switch opts.FailOn {
@@ -490,7 +536,14 @@ func WriteHelp(w io.Writer) {
   --pubkey <공개키>            --verify-report 검증에 사용할 Ed25519 공개키 경로.
   --bundle-evidence <경로>     다중 포맷+체인지로그+SHA256SUMS(+서명) 통합 감사 증적 번들(.tar.gz) 생성.
   --aggregate <디렉토리>       다중 호스트 JSON 감사 보고서 디렉토리를 통합 분석합니다.
-  --profile <프로파일>         진단 프로파일 선택: patch | kisa | cis | all (콤마 조합 가능).
+  --profile <프로파일>         진단 프로파일 선택: patch | kisa | cis | container | all (콤마 조합 가능).
+  --fim-init <경로...>         FIM-Lite 기준선 해시 스냅샷 생성.
+  --fim-check                  패키지 무결성(dpkg/rpm verify) 및 FIM 기준선 변조 점검.
+  --cert-dirs <경로...>        TLS / X.509 인증서 보안 점검 디렉토리 지정.
+  --secret-dirs <경로...>      시크릿/SSH 개인키 권한 및 노출 점검 디렉토리 지정 (원문 마스킹).
+  --scan-path <디렉토리>       애플리케이션 Lockfile(go.mod/npm/pip/maven/cargo) 의존성 스캔.
+  --check-containers           로컬 Docker/Podman 컨테이너 보안 설정 Read-Only 진단.
+  --format <포맷>              출력 포맷: txt | json | html | md | csv | sarif | cyclonedx | spdx.
   --workers <N>                원격 보안 권고 병렬 조회 워커 수 (기본값: 4, 범위: 1 ~ 16).
   --config <경로>              설정 파일(config.json) 경로 지정.
   --history-dir <경로>         로컬 감사 이력 저장 디렉토리 지정.
