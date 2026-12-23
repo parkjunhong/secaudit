@@ -18,17 +18,19 @@ import (
 	"time"
 
 	"github.com/parkjunhong/secaudit/src/internal/advisory"
+	"github.com/parkjunhong/secaudit/src/internal/compliance"
 	"github.com/parkjunhong/secaudit/src/internal/offlinedb"
+	"github.com/parkjunhong/secaudit/src/internal/policy"
 	"github.com/parkjunhong/secaudit/src/internal/risk"
 	"github.com/parkjunhong/secaudit/src/internal/runtimecheck"
 	"github.com/parkjunhong/secaudit/src/internal/sysenv"
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.1"
+const FileVersion = "2026.12.23.3"
 
-// SchemaVersion은 AuditReport JSON 스키마 버전입니다 (v1.0 보고서와 역방향 호환).
-const SchemaVersion = "1.1"
+// SchemaVersion은 AuditReport JSON 스키마 버전입니다 (v1.x 보고서와 역방향 호환).
+const SchemaVersion = "2.0"
 
 // AuditModule은 향후 OS 보안 컴플라이언스(KISA/CIS 등) 점검 모듈을 플러그인으로 결합하기 위한 확장 인터페이스입니다.
 type AuditModule interface {
@@ -55,13 +57,14 @@ type ReportMetadata struct {
 
 // ReportSummary는 판정 상태별 및 심각도별 집계 통계입니다.
 type ReportSummary struct {
-	Total          int `json:"total"`
-	Resolved       int `json:"resolved"`
-	ActionRequired int `json:"action_required"`
-	PendingVendor  int `json:"pending_vendor"`
-	NotAffected    int `json:"not_affected"`
-	CheckRequired  int `json:"check_required"`
-	Waived         int `json:"waived"`
+	Total              int `json:"total"`
+	Resolved           int `json:"resolved"`
+	ActionRequired     int `json:"action_required"`
+	PendingVendor      int `json:"pending_vendor"`
+	NotAffected        int `json:"not_affected"`
+	CheckRequired      int `json:"check_required"`
+	Waived             int `json:"waived"`
+	PermissionRequired int `json:"permission_required,omitempty"`
 
 	Critical int `json:"critical"`
 	High     int `json:"high"`
@@ -106,6 +109,7 @@ type Finding struct {
 	UnrelatedToPkg   bool                   `json:"unrelated_to_pkg,omitempty"`
 	Waiver           *Waiver                `json:"waiver,omitempty"`
 	Risk             *risk.Info             `json:"risk,omitempty"`
+	Compliance       *compliance.RuleMeta   `json:"compliance,omitempty"`
 }
 
 // ChangelogEvidence는 패키지별 체인지로그 블록 추출 결과입니다.
@@ -117,10 +121,13 @@ type ChangelogEvidence struct {
 	Blocks  []string `json:"blocks,omitempty"`
 }
 
-// ReportIntegrity는 보고서 본문 무결성 검증용 SHA-256 다이제스트입니다.
+// ReportIntegrity는 보고서 본문 무결성 검증용 SHA-256 다이제스트 및 선택적 Ed25519 서명입니다.
 type ReportIntegrity struct {
 	Algorithm string `json:"algorithm"`
 	SHA256    string `json:"sha256"`
+	Signature string `json:"signature,omitempty"`
+	KeyID     string `json:"key_id,omitempty"`
+	SignedAt  string `json:"signed_at,omitempty"`
 }
 
 // AuditReport는 secaudit의 최상위 표준 감사 보고서 모델입니다.
@@ -131,6 +138,8 @@ type AuditReport struct {
 	Findings          []Finding            `json:"findings"`
 	ChangelogEvidence []ChangelogEvidence  `json:"changelog_evidence,omitempty"`
 	RestartStatus     *runtimecheck.Result `json:"restart_status,omitempty"`
+	ComplianceSummary *compliance.Summary  `json:"compliance_summary,omitempty"`
+	PolicyResult      *policy.EvalResult   `json:"policy_result,omitempty"`
 	Integrity         ReportIntegrity      `json:"integrity"`
 }
 
@@ -150,6 +159,8 @@ func (r *AuditReport) RecalculateSummary() {
 			s.NotAffected++
 		case advisory.StatusWaived:
 			s.Waived++
+		case advisory.StatusPermissionRequired:
+			s.PermissionRequired++
 		default:
 			s.CheckRequired++
 		}
