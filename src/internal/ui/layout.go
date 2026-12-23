@@ -76,7 +76,7 @@ func buildTabCells(level int, st RenderState) []tabCell {
 	}
 	active := int(st.ActiveTab)
 
-	cells := make([]tabCell, 5)
+	cells := make([]tabCell, 6)
 	switch level {
 	case tabLevelFull:
 		cells[0] = tabCell{Main: " [1] Findings ", Badge: fmt.Sprintf("(%d)", findCnt), BadgeAlert: actionCnt > 0}
@@ -87,6 +87,11 @@ func buildTabCells(level int, st RenderState) []tabCell {
 		cells[2] = tabCell{Main: " [3] New Audit"}
 		cells[3] = tabCell{Main: " [4] History & Diff ", Badge: fmt.Sprintf("(%d)", len(st.HistoryEntries))}
 		cells[4] = tabCell{Main: " [5] Export"}
+		compBadge := ""
+		if st.Report != nil && st.Report.ComplianceSummary != nil {
+			compBadge = fmt.Sprintf("(%s)", st.Report.ComplianceSummary.Grade)
+		}
+		cells[5] = tabCell{Main: " [6] Compliance ", Badge: compBadge}
 	case tabLevelCompact:
 		cells[0] = tabCell{Main: " 1 Findings ", Badge: fmt.Sprintf("%d", findCnt), BadgeAlert: actionCnt > 0}
 		if scanning {
@@ -96,6 +101,7 @@ func buildTabCells(level int, st RenderState) []tabCell {
 		cells[2] = tabCell{Main: " 3 New Audit"}
 		cells[3] = tabCell{Main: " 4 History ", Badge: fmt.Sprintf("%d", len(st.HistoryEntries))}
 		cells[4] = tabCell{Main: " 5 Export"}
+		cells[5] = tabCell{Main: " 6 Comp"}
 	default: // tabLevelShort, tabLevelMinimal
 		cells[0] = tabCell{Main: " 1 Find"}
 		if scanning {
@@ -105,6 +111,7 @@ func buildTabCells(level int, st RenderState) []tabCell {
 		cells[2] = tabCell{Main: " 3 New"}
 		cells[3] = tabCell{Main: " 4 Hist"}
 		cells[4] = tabCell{Main: " 5 Exp"}
+		cells[5] = tabCell{Main: " 6 Cmp"}
 		if level == tabLevelMinimal {
 			for i := range cells {
 				if i != active {

@@ -38,10 +38,10 @@ func TestTabBarText_ShrinksByWidth(t *testing.T) {
 		width int
 		want  string
 	}{
-		{120, " [1] Findings (12) │ [2] Packages (1523) │ [3] New Audit │ [4] History & Diff (3) │ [5] Export"},
-		{80, " 1 Findings 12 │ 2 Packages 1523 │ 3 New Audit │ 4 History 3 │ 5 Export"},
-		{60, " 1 Find │ 2 Pkg │ 3 New │ 4 Hist │ 5 Exp"},
-		{40, " 1 Find │ 2 │ 3 │ 4 │ 5"},
+		{120, " [1] Findings (12) │ [2] Packages (1523) │ [3] New Audit │ [4] History & Diff (3) │ [5] Export │ [6] Compliance"},
+		{80, " 1 Find │ 2 Pkg │ 3 New │ 4 Hist │ 5 Exp │ 6 Cmp"},
+		{60, " 1 Find │ 2 Pkg │ 3 New │ 4 Hist │ 5 Exp │ 6 Cmp"},
+		{40, " 1 Find │ 2 │ 3 │ 4 │ 5 │ 6"},
 	}
 	for _, tc := range cases {
 		got := strings.TrimRight(TabBarText(tc.width, st), " ")
@@ -57,7 +57,7 @@ func TestTabBarText_ShrinksByWidth(t *testing.T) {
 func TestTabBarText_ActiveTabKeepsNameAtMinimalLevel(t *testing.T) {
 	st := sampleTabState(TabHistory)
 	got := strings.TrimRight(TabBarText(40, st), " ")
-	if want := " 1 │ 2 │ 3 │ 4 Hist │ 5"; got != want {
+	if want := " 1 │ 2 │ 3 │ 4 Hist │ 5 │ 6"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
@@ -83,8 +83,8 @@ func TestRender_TabBarAllTabsVisibleAtNarrowWidths(t *testing.T) {
 		sim.SetSize(width, 20)
 		st := sampleTabState(TabFindings)
 		hm := renderShown(sim, st)
-		if len(hm.Tabs) != 5 {
-			t.Fatalf("width %d: want 5 tab regions, got %d", width, len(hm.Tabs))
+		if len(hm.Tabs) != 6 {
+			t.Fatalf("width %d: want 6 tab regions, got %d", width, len(hm.Tabs))
 		}
 		for i, tr := range hm.Tabs {
 			if tr.Rect.X+tr.Rect.W > width {

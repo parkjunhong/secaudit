@@ -390,6 +390,7 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 		DBPath:         dbDir,
 		DBStaleDays:    cfg.DBStaleDays,
 		PolicyPath:     opts.PolicyPath,
+		Profiles:       opts.Profiles,
 	}, func(pev audit.ProgressEvent) {
 		if pev.Label != "" {
 			spinner.UpdateLabel(pev.Label)

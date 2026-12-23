@@ -78,10 +78,10 @@ func TestApp_TabCycle_ShiftTabCtrlPgUpDnAndWheel(t *testing.T) {
 	a, _, _ := newSplitTestApp(t, 120, 30, "")
 	ctx := context.Background()
 
-	// 결함 수정 확인: Shift+Tab(Backtab)이 이전 탭으로 이동해야 함 (Findings → 양 끝 순환 → Export)
+	// 결함 수정 확인: Shift+Tab(Backtab)이 이전 탭으로 이동해야 함 (Findings → 양 끝 순환 → Compliance)
 	a.handleKey(ctx, key(tcell.KeyBacktab, 0, tcell.ModNone))
-	if a.state.ActiveTab != ui.TabExport {
-		t.Fatalf("Shift+Tab from Findings should wrap to Export, got %v", a.state.ActiveTab)
+	if a.state.ActiveTab != ui.TabCompliance {
+		t.Fatalf("Shift+Tab from Findings should wrap to Compliance, got %v", a.state.ActiveTab)
 	}
 	a.switchTab(ui.TabPackages)
 	a.handleKey(ctx, key(tcell.KeyTab, 0, tcell.ModShift))

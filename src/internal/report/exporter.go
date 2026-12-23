@@ -28,7 +28,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.2"
+const FileVersion = "2026.12.23.3"
 
 var (
 	ansiRe       = regexp.MustCompile(`\x1b\[[0-9;]*[mK]`)
@@ -162,6 +162,11 @@ func exportTXT(w io.Writer, rep *audit.AuditReport, opts ExportOptions) error {
 		}
 		fmt.Fprintf(&hdr, "    - 정책 평가: %s (환경: %s, 적용 Waiver: %d, 만료: %d)\n",
 			pState, valueOrDash(rep.PolicyResult.Environment), rep.PolicyResult.AppliedWaivers, rep.PolicyResult.ExpiredWaivers)
+	}
+	if rep.ComplianceSummary != nil {
+		cs := rep.ComplianceSummary
+		fmt.Fprintf(&hdr, "    - 컴플라이언스: %.1f점 (등급: %s) | 양호 %d · 취약 %d · 권한필요 %d\n",
+			cs.OverallScore, cs.Grade, cs.Passed, cs.Failed, cs.PermissionSkipped)
 	}
 	hdr.WriteString("================================================================================\n\n")
 
@@ -408,6 +413,18 @@ func exportMarkdown(w io.Writer, rep *audit.AuditReport) error {
 		}
 		fmt.Fprintf(&b, "> 🏛️ **정책 평가**: `%s` (위반 %d건, 만료 Waiver %d건)\n\n",
 			statusBadge, len(rep.PolicyResult.Violations), rep.PolicyResult.ExpiredWaivers)
+	}
+	if rep.ComplianceSummary != nil {
+		cs := rep.ComplianceSummary
+		fmt.Fprintf(&b, "## 1.5 OS 보안 컴플라이언스 종합 점수: **%.1f / 100 (`%s`)**\n\n", cs.OverallScore, cs.Grade)
+		b.WriteString("| 도메인 | 항목명 | 가중치 | 양호 | 취약 | 권한필요 | 점수 |\n| :---: | :--- | :---: | :---: | :---: | :---: | :---: |\n")
+		for _, d := range cs.Domains {
+			fmt.Fprintf(&b, "| `%s` | %s | %.0f%% | %d | %d | %d | **%.1f** |\n", d.Domain, d.Label, d.Weight, d.Passed, d.Failed, d.PermissionSkipped, d.Score)
+		}
+		b.WriteString("\n")
+		if cs.Notice != "" {
+			fmt.Fprintf(&b, "> 🔒 %s\n\n", cs.Notice)
+		}
 	}
 
 	b.WriteString("## 2. 취약점 요약 (Summary)\n\n")
