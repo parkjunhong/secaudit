@@ -34,7 +34,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.1"
+const FileVersion = "2026.12.25.1"
 
 const (
 	issuesURL            = "https://github.com/parkjunhong/secaudit/issues"
@@ -1239,8 +1239,30 @@ func (a *App) handleModalKey(ev *tcell.EventKey) bool {
 	case ui.ModalFileBrowser:
 		a.handleFileBrowserKey(ev)
 		return false
+	case ui.ModalCopy:
+		if ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyEnter {
+			a.closeCopyModal()
+			return false
+		}
+		if ev.Key() == tcell.KeyRune {
+			for _, r := range input.NormalizeShortcutRunes(ev.Rune()) {
+				if r == 'q' || r == 'Q' {
+					a.closeCopyModal()
+					return false
+				}
+			}
+		}
+		return false
 	}
 	return false
+}
+
+func (a *App) closeCopyModal() {
+	a.state.Modal = ui.ModalNone
+	a.state.CopyModalTitle = ""
+	a.state.CopyModalText = ""
+	a.state.CopyModalHint = ""
+	a.screen.EnableMouse()
 }
 
 func (a *App) adjustSetting(dir int) {
@@ -1849,13 +1871,29 @@ func (a *App) copyCurrentContext() {
 		return
 	}
 
-	method, err := clipboard.CopyWithBackends(text, a.x11Clip, a.screen.SetClipboard)
+	res, err := clipboard.CopyDetailed(text, a.x11Clip, a.screen.SetClipboard, os.Stdout)
 	if err != nil {
 		a.setToast("클립보드 복사 실패: "+err.Error(), true)
 		return
 	}
 	preview := ui.TruncateDisplay(ui.SanitizeText(text), 44, "…")
-	a.setToast(fmt.Sprintf("%s 복사 완료 (%s): %s", label, method, preview), false)
+	if res.Verified {
+		a.setToast(fmt.Sprintf("%s 복사 완료 (%s): %s", label, res.Method, preview), false)
+		return
+	}
+
+	// OSC 52 폴백은 터미널(Terminator/GNOME Terminal 등 VTE 계열)이 무시할 수 있으므로
+	// 마우스 캡처를 일시 해제한 복사 팝업을 함께 열어 확실한 드래그 복사를 보장합니다.
+	hint := "OSC52 시퀀스를 전송했습니다. 터미널이 OSC52를 지원하지 않으면 아래 명령어를 드래그해 복사하세요."
+	if res.VTEWarning {
+		hint = "VTE 터미널(Terminator/GNOME Terminal 등)은 OSC52를 지원하지 않습니다. 아래 명령어를 드래그해 Ctrl+Shift+C로 복사하세요."
+	}
+	a.state.CopyModalTitle = label + " 복사"
+	a.state.CopyModalText = text
+	a.state.CopyModalHint = hint
+	a.state.Modal = ui.ModalCopy
+	a.screen.DisableMouse()
+	a.setToast(fmt.Sprintf("%s OSC52 전송됨 (미지원 터미널은 팝업에서 드래그 복사)", label), false)
 }
 
 func (a *App) saveCurrentReportToHistory() {
