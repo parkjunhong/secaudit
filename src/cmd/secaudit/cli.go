@@ -22,7 +22,7 @@ import (
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.5"
+const FileVersion = "2026.12.25.1"
 
 // 빌드 시 -ldflags로 주입되는 버전 메타데이터입니다.
 var (

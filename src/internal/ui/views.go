@@ -47,6 +47,7 @@ const (
 	ModalIssues
 	ModalQuit
 	ModalFileBrowser
+	ModalCopy
 )
 
 // FileBrowserEntry는 파일 탐색기 모달에 표시되는 단일 디렉토리/파일 항목입니다.
@@ -255,6 +256,11 @@ type RenderState struct {
 	ExportPathCursor int
 	ExportField      int // 0: 포맷, 1: 경로, 2: 실행 버튼
 	LastExportMsg    string
+
+	// 복사 폴백 모달 (원격 SSH / VTE 등 OSC52 미지원 터미널에서 마우스 캡처 해제 후 직접 드래그 복사 지원)
+	CopyModalTitle string
+	CopyModalText  string
+	CopyModalHint  string
 
 	// Modal 상태
 	Modal         ModalKind
@@ -1707,7 +1713,45 @@ func renderModal(screen tcell.Screen, w, h int, st RenderState, hm *HitMap) {
 
 	case ModalFileBrowser:
 		renderFileBrowserModal(screen, w, h, st, hm)
+
+	case ModalCopy:
+		renderCopyModal(screen, w, h, st)
 	}
+}
+
+func renderCopyModal(screen tcell.Screen, w, h int, st RenderState) {
+	// 좌우 테두리 없는 전체 폭 영역에 텍스트를 배치하여 터미널 마우스 드래그 시 박스 문자가 섞이지 않도록 함
+	mh := minInt(h-4, 14)
+	if mh < 9 {
+		mh = maxInt(7, h-2)
+	}
+	y0 := (h - mh) / 2
+	rect := PanelRect{X: 0, Y: y0, W: w, H: mh}
+	FillRect(screen, rect, st.Theme.ModalBg)
+
+	sep := strings.Repeat("═", w)
+	DrawString(screen, 0, y0, sep, st.Theme.StatusWarn)
+	title := st.CopyModalTitle
+	if title == "" {
+		title = "클립보드 복사 안내 (OSC52 폴백)"
+	}
+	DrawString(screen, 2, y0+1, TruncateDisplay("📋 "+title+" — 마우스 캡처 일시 해제됨 (드래그 후 Ctrl+Shift+C 복사)", w-4, "…"), st.Theme.StatusWarn)
+	if st.CopyModalHint != "" {
+		DrawString(screen, 2, y0+2, TruncateDisplay(st.CopyModalHint, w-4, "…"), st.Theme.Dim)
+	}
+	DrawString(screen, 0, y0+3, strings.Repeat("─", w), st.Theme.Dim)
+
+	// 복사 대상 텍스트 (테두리 없음, 왼쪽 여백 2칸)
+	maxLines := mh - 6
+	if maxLines < 1 {
+		maxLines = 1
+	}
+	lines := strings.Split(strings.TrimRight(st.CopyModalText, "\n"), "\n")
+	for i := 0; i < len(lines) && i < maxLines; i++ {
+		DrawString(screen, 2, y0+4+i, TruncateDisplay(lines[i], w-3, "…"), st.Theme.Accent)
+	}
+	DrawString(screen, 2, y0+mh-2, TruncateDisplay("[Esc / Enter / q] 닫기 (마우스 모드 자동 복원)   │   팁: ssh -X 접속 시 자동 복사 지원", w-4, "…"), st.Theme.Dim)
+	DrawString(screen, 0, y0+mh-1, sep, st.Theme.StatusWarn)
 }
 
 func renderFileBrowserModal(screen tcell.Screen, w, h int, st RenderState, hm *HitMap) {
