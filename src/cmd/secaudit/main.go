@@ -417,6 +417,8 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 				VersionTitle:  FormatVersionTitle(),
 				ShortTitle:    fmt.Sprintf("%s %s", config.AppName, Version),
 				OnlineMode:    onlineMode,
+				BridgePort:    opts.BridgePort,
+				BridgeSocket:  opts.BridgeSocket,
 			})
 		}
 		return outputReport(stdout, stderr, rep, opts, deps)
@@ -435,6 +437,8 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 			VersionTitle:  FormatVersionTitle(),
 			ShortTitle:    fmt.Sprintf("%s %s", config.AppName, Version),
 			OnlineMode:    onlineMode,
+			BridgePort:    opts.BridgePort,
+			BridgeSocket:  opts.BridgeSocket,
 		})
 	}
 
@@ -506,6 +510,8 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 			VersionTitle:  FormatVersionTitle(),
 			ShortTitle:    fmt.Sprintf("%s %s", config.AppName, Version),
 			OnlineMode:    onlineMode,
+			BridgePort:    opts.BridgePort,
+			BridgeSocket:  opts.BridgeSocket,
 		})
 	}
 

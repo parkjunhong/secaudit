@@ -20,7 +20,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.5"
+const FileVersion = "2026.12.25.1"
 
 // 애플리케이션 식별자 및 메타데이터 상수입니다.
 const (
@@ -52,9 +52,10 @@ const (
 	MaxSplitRatio     = 0.75
 	DefaultSplitRatio = 0.45
 
-	DefaultRetentionDays = 90
-	DefaultDBStaleDays   = 14
-	DefaultExportFormat  = "json"
+	DefaultRetentionDays       = 90
+	DefaultDBStaleDays         = 14
+	DefaultExportFormat        = "json"
+	DefaultClipboardBridgePort = 24891
 )
 
 // 탭별 패널 폭 비율(split_ratios) 키 및 커서 모양(pointer_shape) 설정값 상수입니다.
@@ -77,16 +78,18 @@ type Config struct {
 	// 값이 없는 탭은 SplitRatio(기본값)를 사용합니다.
 	SplitRatios map[string]float64 `json:"split_ratios,omitempty"`
 	// PointerShape는 경계선 위 마우스 커서 모양(OSC 22) 제어: "auto"(기본) 또는 "off".
-	PointerShape         string `json:"pointer_shape"`
-	DefaultFormat        string `json:"default_format"`
-	DefaultOutputDir     string `json:"default_output_dir"`
-	HistoryDir           string `json:"history_dir"`
-	HistoryRetentionDays int    `json:"history_retention_days"`
-	AutoSaveHistory      bool   `json:"auto_save_history"`
-	OfflineDBDir         string `json:"offline_db_dir,omitempty"`
-	DBStaleDays          int    `json:"db_stale_days,omitempty"`
-	PolicyPath           string `json:"policy_path,omitempty"`
-	MaxWorkers           int    `json:"max_workers"`
+	PointerShape          string `json:"pointer_shape"`
+	DefaultFormat         string `json:"default_format"`
+	DefaultOutputDir      string `json:"default_output_dir"`
+	HistoryDir            string `json:"history_dir"`
+	HistoryRetentionDays  int    `json:"history_retention_days"`
+	AutoSaveHistory       bool   `json:"auto_save_history"`
+	OfflineDBDir          string `json:"offline_db_dir,omitempty"`
+	DBStaleDays           int    `json:"db_stale_days,omitempty"`
+	PolicyPath            string `json:"policy_path,omitempty"`
+	MaxWorkers            int    `json:"max_workers"`
+	ClipboardBridgePort   int    `json:"clipboard_bridge_port"`
+	ClipboardBridgeSocket string `json:"clipboard_bridge_socket,omitempty"`
 }
 
 // DefaultConfig는 표준 기본값이 채워진 Config를 반환합니다.
@@ -106,6 +109,7 @@ func DefaultConfig() Config {
 		DBStaleDays:          DefaultDBStaleDays,
 		PolicyPath:           ResolveDefaultPolicyPath(),
 		MaxWorkers:           DefaultWorkers,
+		ClipboardBridgePort:  DefaultClipboardBridgePort,
 	}
 }
 
@@ -172,6 +176,14 @@ func (c *Config) Normalize() {
 		c.MaxWorkers = DefaultWorkers
 	} else if c.MaxWorkers > MaxWorkers {
 		c.MaxWorkers = MaxWorkers
+	}
+	if c.ClipboardBridgePort < 0 || c.ClipboardBridgePort > 65535 {
+		c.ClipboardBridgePort = DefaultClipboardBridgePort
+	}
+	if trimmed := strings.TrimSpace(c.ClipboardBridgeSocket); trimmed != "" {
+		c.ClipboardBridgeSocket = ExpandPath(trimmed)
+	} else {
+		c.ClipboardBridgeSocket = ""
 	}
 }
 
