@@ -1,4 +1,4 @@
-.TH SECAUDIT.CONF 5 "2026-12-23" "secaudit dev" "File Formats"
+.TH SECAUDIT.CONF 5 "2026-12-25" "secaudit dev" "File Formats"
 .SH NAME
 secaudit.conf \- secaudit 전역 설정 파일(config.json) 형식
 .SH DESCRIPTION
@@ -59,6 +59,12 @@ TUI에서 감사 완료 시 자동으로 이력에 저장할지 여부 (기본�
 .TP
 .B policy_path
 기본 Policy-as-Code 정책 파일 경로 (기본값: \fI~/.config/secaudit/policy.yaml\fR).
+.TP
+.B clipboard_bridge_port
+원격 SSH 클립보드 브릿지(DOCKMON1) 루프백 포트 (범위: 0 ~ 65535, 기본값: 24891, 0이면 TCP 브릿지 비활성화).
+.TP
+.B clipboard_bridge_socket
+원격 SSH 클립보드 브릿지 Unix 도메인 소켓 경로 (지정 시 TCP보다 우선 시도).
 .SH EXAMPLE
 .EX
 {

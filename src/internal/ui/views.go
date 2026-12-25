@@ -1721,9 +1721,17 @@ func renderModal(screen tcell.Screen, w, h int, st RenderState, hm *HitMap) {
 
 func renderCopyModal(screen tcell.Screen, w, h int, st RenderState) {
 	// 좌우 테두리 없는 전체 폭 영역에 텍스트를 배치하여 터미널 마우스 드래그 시 박스 문자가 섞이지 않도록 함
-	mh := minInt(h-4, 14)
-	if mh < 9 {
-		mh = maxInt(7, h-2)
+	var hintLines []string
+	if strings.TrimSpace(st.CopyModalHint) != "" {
+		hintLines = strings.Split(strings.TrimRight(st.CopyModalHint, "\n"), "\n")
+		if len(hintLines) > 3 {
+			hintLines = hintLines[:3]
+		}
+	}
+
+	mh := minInt(h-4, 14+len(hintLines))
+	if mh < 9+len(hintLines) {
+		mh = maxInt(8, h-2)
 	}
 	y0 := (h - mh) / 2
 	rect := PanelRect{X: 0, Y: y0, W: w, H: mh}
@@ -1733,24 +1741,31 @@ func renderCopyModal(screen tcell.Screen, w, h int, st RenderState) {
 	DrawString(screen, 0, y0, sep, st.Theme.StatusWarn)
 	title := st.CopyModalTitle
 	if title == "" {
-		title = "클립보드 복사 안내 (OSC52 폴백)"
+		title = "클립보드 복사 안내 (OSC52 / 터미널 복사 폴백)"
 	}
 	DrawString(screen, 2, y0+1, TruncateDisplay("📋 "+title+" — 마우스 캡처 일시 해제됨 (드래그 후 Ctrl+Shift+C 복사)", w-4, "…"), st.Theme.StatusWarn)
-	if st.CopyModalHint != "" {
-		DrawString(screen, 2, y0+2, TruncateDisplay(st.CopyModalHint, w-4, "…"), st.Theme.Dim)
+
+	curY := y0 + 2
+	for _, hl := range hintLines {
+		if curY >= y0+mh-4 {
+			break
+		}
+		DrawString(screen, 2, curY, TruncateDisplay(hl, w-4, "…"), st.Theme.Dim)
+		curY++
 	}
-	DrawString(screen, 0, y0+3, strings.Repeat("─", w), st.Theme.Dim)
+	DrawString(screen, 0, curY, strings.Repeat("─", w), st.Theme.Dim)
+	curY++
 
 	// 복사 대상 텍스트 (테두리 없음, 왼쪽 여백 2칸)
-	maxLines := mh - 6
+	maxLines := (y0 + mh - 2) - curY
 	if maxLines < 1 {
 		maxLines = 1
 	}
 	lines := strings.Split(strings.TrimRight(st.CopyModalText, "\n"), "\n")
 	for i := 0; i < len(lines) && i < maxLines; i++ {
-		DrawString(screen, 2, y0+4+i, TruncateDisplay(lines[i], w-3, "…"), st.Theme.Accent)
+		DrawString(screen, 2, curY+i, TruncateDisplay(lines[i], w-3, "…"), st.Theme.Accent)
 	}
-	DrawString(screen, 2, y0+mh-2, TruncateDisplay("[Esc / Enter / q] 닫기 (마우스 모드 자동 복원)   │   팁: ssh -X 접속 시 자동 복사 지원", w-4, "…"), st.Theme.Dim)
+	DrawString(screen, 2, y0+mh-2, TruncateDisplay("[Esc / Enter / q] 닫기 (마우스 모드 자동 복원)   │   SSH 브릿지 옵션: --bridge-port / --bridge-socket", w-4, "…"), st.Theme.Dim)
 	DrawString(screen, 0, y0+mh-1, sep, st.Theme.StatusWarn)
 }
 
