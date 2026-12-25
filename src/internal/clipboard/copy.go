@@ -1,16 +1,18 @@
 // =======================================
 // @author : parkjunhong77@gmail.com
-// @title : 다중 백엔드 클립보드 복사 유틸리티 (로컬 도구 + 순수 Go X11 + 직접 OSC 52)
+// @title : 다중 백엔드 클립보드 복사 유틸리티 (로컬 도구 + 순수 Go X11 + SSH 브릿지 + 직접 OSC 52)
 // @license : Apache License 2.0
 // @since : 2026-12-17
 // @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher, Arch Linux, Alpine Linux
 // =======================================
 
-// Package clipboard는 로컬 도구(pbcopy/wl-copy/xclip/xsel), 순수 Go X11/XWayland(xgb) 및
-// 원격 SSH/터미널(표준 OSC 52 직접 전송)을 순차 폴백하여 텍스트를 클립보드에 복사합니다.
+// Package clipboard는 로컬 도구(pbcopy/wl-copy/xclip/xsel), 순수 Go X11/XWayland(xgb),
+// Write-Only SSH 클립보드 브릿지(DOCKMON1 프로토콜, Unix 소켓 -> 127.0.0.1:24891) 및
+// 원격 터미널(표준 OSC 52 직접 전송)을 순차 폴백하여 텍스트를 클립보드에 복사합니다.
 package clipboard
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -22,16 +24,23 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.25.1"
+const FileVersion = "2026.12.25.2"
 
 // ErrEmptyPayload는 복사할 텍스트가 비어 있을 때 반환됩니다.
 var ErrEmptyPayload = errors.New("복사할 텍스트가 비어 있습니다")
 
+// BridgeOptions는 Write-Only SSH 클립보드 브릿지(DOCKMON1) 연결 설정입니다.
+type BridgeOptions struct {
+	Port       int    // 기본값: DefaultBridgePort(24891), 0이면 TCP 브릿지 비활성화
+	SocketPath string // 지정 시 TCP보다 우선 시도하는 Unix 도메인 소켓 경로
+}
+
 // Result는 클립보드 복사 시도 결과 및 실제 반영 확정 여부를 담습니다.
 type Result struct {
-	Method     string // pbcopy | wl-copy | xclip | xsel | X11 | OSC52
-	Verified   bool   // 로컬 도구 또는 X11 서버를 통해 클립보드 반영이 확정된 경우 true
+	Method     string // pbcopy | wl-copy | xclip | xsel | X11 | ssh-bridge | OSC52
+	Verified   bool   // 로컬 도구, X11 서버 또는 SSH 브릿지(OK 응답)를 통해 클립보드 반영이 확정된 경우 true
 	VTEWarning bool   // Terminator/GNOME Terminal 등 VTE 계열 환경이 감지된 경우 true
+	BridgeErr  string // SSH 브릿지 전송을 시도했으나 실패한 경우 원인 메시지
 }
 
 // IsVTE는 현재 세션이 VTE 계열 터미널(Terminator, GNOME Terminal 등)인지 반환합니다.
@@ -57,16 +66,18 @@ func Copy(text string) (string, error) {
 	return CopyWithBackends(text, nil, nil)
 }
 
-// CopyWithBackends는 로컬 클립보드 도구 → 순수 Go X11(X11Owner) → 직접 OSC 52 순으로 복사합니다.
+// CopyWithBackends는 로컬 클립보드 도구 → 순수 Go X11(X11Owner) → SSH 브릿지 → 직접 OSC 52 순으로 복사합니다.
 func CopyWithBackends(text string, x11 *X11Owner, setScreenClip func([]byte)) (string, error) {
-	res, err := CopyDetailed(text, x11, setScreenClip, os.Stdout)
+	res, err := CopyDetailed(text, x11, setScreenClip, os.Stdout, BridgeOptions{Port: DefaultBridgePort})
 	return res.Method, err
 }
 
 // CopyDetailed는 클립보드 복사를 시도하고 실제 클립보드 반영 확정 여부(Verified)를 함께 반환합니다.
-// SSH 세션이라도 DISPLAY/WAYLAND_DISPLAY가 포워딩(ssh -X/-Y)되어 있으면 로컬 도구 및 X11Owner를 우선 시도하며,
-// OSC 52 폴백 시에는 tcell의 무음 무시(silent no-op)를 피하기 위해 oscOut으로 직접 시퀀스를 기록합니다.
-func CopyDetailed(text string, x11 *X11Owner, setScreenClip func([]byte), oscOut io.Writer) (Result, error) {
+// 채널 우선순위:
+//  1. 로컬 OS CLI (pbcopy/wl-copy/xclip/xsel) 및 순수 Go X11 (로컬 세션 또는 DISPLAY/WAYLAND_DISPLAY 포워딩 시)
+//  2. Write-Only SSH 클립보드 브릿지 (DOCKMON1 프로토콜, Unix 소켓 → 127.0.0.1:<port>) — 원격 SSH 세션에서 OK 응답 시 Verified=true
+//  3. 표준 OSC 52 직접 전송 (브릿지 미연결 서버 최후 폴백, tcell terminfo Ms 누락 무음 무시 방지)
+func CopyDetailed(text string, x11 *X11Owner, setScreenClip func([]byte), oscOut io.Writer, bridge BridgeOptions) (Result, error) {
 	if text == "" {
 		return Result{}, ErrEmptyPayload
 	}
@@ -91,7 +102,20 @@ func CopyDetailed(text string, x11 *X11Owner, setScreenClip func([]byte), oscOut
 		}
 	}
 
-	// 2) 원격 SSH / 비-디스플레이 환경: 표준 OSC 52를 직접 전송 (tcell terminfo Ms 누락 시 무음 무시 방지)
+	// 2) 원격 SSH 세션(또는 로컬 디스플레이 미가용): Write-Only SSH 클립보드 브릿지(DOCKMON1) 우선 시도
+	var bridgeErrMsg string
+	if bridge.Port > 0 || strings.TrimSpace(bridge.SocketPath) != "" {
+		if err := SendToBridge(context.Background(), text, bridge.SocketPath, bridge.Port); err == nil {
+			if setScreenClip != nil {
+				setScreenClip([]byte(text))
+			}
+			return Result{Method: "ssh-bridge", Verified: true}, nil
+		} else {
+			bridgeErrMsg = err.Error()
+		}
+	}
+
+	// 3) 최후 폴백 (브릿지 미연결 서버): 표준 OSC 52를 직접 전송 (tcell terminfo Ms 누락 시 무음 무시 방지)
 	if oscOut == nil {
 		oscOut = os.Stdout
 	}
@@ -105,6 +129,7 @@ func CopyDetailed(text string, x11 *X11Owner, setScreenClip func([]byte), oscOut
 		Method:     "OSC52",
 		Verified:   false,
 		VTEWarning: IsVTE(),
+		BridgeErr:  bridgeErrMsg,
 	}, nil
 }
 

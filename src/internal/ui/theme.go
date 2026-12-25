@@ -18,7 +18,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.18.1"
+const FileVersion = "2026.12.25.1"
 
 // Theme는 워크벤치 전역 UI 요소에 적용하는 시맨틱 tcell.Style 토큰 집합입니다.
 type Theme struct {
