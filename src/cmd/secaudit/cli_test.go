@@ -10,10 +10,21 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/parkjunhong/secaudit/src/internal/audit"
+	"github.com/parkjunhong/secaudit/src/internal/sysenv"
 )
 
 func TestParseArgs_PatchInfoCompatAndExtensions(t *testing.T) {
@@ -116,6 +127,193 @@ func TestParseArgs_Phase2BOptions(t *testing.T) {
 		opts.VerifyReport != "rep.json" || opts.PubKeyPath != "audit.key.pub" ||
 		opts.BundleEvidence != "ev.tar.gz" || opts.AggregateDir != "./reports" {
 		t.Fatalf("unexpected Phase 2B opts: %+v", opts)
+	}
+}
+
+func TestParseArgs_PlatformAndScheduleOptions(t *testing.T) {
+	opts, err := ParseArgs([]string{
+		"--setup-schedule",
+		"--target-id", "tgt_01J8K9M2N3P4Q5R6S7T8",
+		"--push-url", "https://sec-api.example.com/api/v1/ingest/reports",
+		"--push-key", "sa_live_9a4f8c2e1b7d",
+		"--at", "03:00",
+		"--random-delay", "20",
+		"--scheduler", "systemd",
+		"--tags", "prod,web",
+		"--user-schedule",
+		"--skip-ping",
+	})
+	if err != nil {
+		t.Fatalf("ParseArgs platform options failed: %v", err)
+	}
+	if !opts.SetupSchedule || opts.TargetID != "tgt_01J8K9M2N3P4Q5R6S7T8" ||
+		opts.ScheduleAt != "03:00" || opts.RandomDelay == nil || *opts.RandomDelay != 20 ||
+		opts.Scheduler != "systemd" || len(opts.Tags) != 2 || !opts.UserSchedule || !opts.SkipPing {
+		t.Fatalf("unexpected platform opts: %+v", opts)
+	}
+	if !opts.HasHeadlessQuery() {
+		t.Fatal("expected HasHeadlessQuery true for --setup-schedule")
+	}
+
+	// 잘못된 시각 및 Short Option 거부 검증
+	if _, err := ParseArgs([]string{"--at", "25:99"}); !errors.Is(err, ErrInvalidOptionValue) {
+		t.Fatalf("expected ErrInvalidOptionValue for invalid --at, got %v", err)
+	}
+	if _, err := ParseArgs([]string{"--scheduler", "invalid"}); !errors.Is(err, ErrInvalidOptionValue) {
+		t.Fatalf("expected ErrInvalidOptionValue for invalid --scheduler, got %v", err)
+	}
+	if _, err := ParseArgs([]string{"-d"}); !errors.Is(err, ErrInvalidOption) {
+		t.Fatalf("expected ErrInvalidOption for -d, got %v", err)
+	}
+}
+
+func TestRunWithDeps_PingAndScheduleStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/ingest/ping" && r.Header.Get("X-Target-ID") == "tgt_01" && r.Header.Get("X-Agent-Key") == "sa_live_ok" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"data":{"target_id":"tgt_01","target_name":"web-01","key_id":"key_1","status":"active"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"code":"INVALID_AGENT_KEY","message":"bad"}}`))
+	}))
+	defer srv.Close()
+
+	var out, errBuf bytes.Buffer
+	deps := defaultRuntimeDeps()
+	deps.isTTY = func() bool { return false }
+	deps.isStderrTTY = func() bool { return false }
+
+	if err := runWithDeps(context.Background(), []string{
+		"--ping",
+		"--target-id", "tgt_01",
+		"--push-url", srv.URL + "/api/v1/ingest/reports",
+		"--push-key", "sa_live_ok",
+	}, &out, &errBuf, deps); err != nil {
+		t.Fatalf("--ping failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "PING OK") || !strings.Contains(out.String(), "web-01") {
+		t.Fatalf("unexpected ping output: %q", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	tmpAgentCfg := filepath.Join(t.TempDir(), "agent.json")
+	if err := runWithDeps(context.Background(), []string{
+		"--schedule-status",
+		"--user-schedule",
+		"--agent-config", tmpAgentCfg,
+		"--format", "json",
+	}, &out, &errBuf, deps); err != nil {
+		t.Fatalf("--schedule-status json failed: %v", err)
+	}
+	if !strings.Contains(out.String(), `"scope": "user"`) {
+		t.Fatalf("unexpected schedule-status json: %q", out.String())
+	}
+}
+
+type noopCLIRunner struct{}
+
+func (noopCLIRunner) Run(_ context.Context, _ time.Duration, _ map[string]string, name string, args ...string) sysenv.CmdResult {
+	switch name {
+	case "uname":
+		return sysenv.CmdResult{Stdout: "Linux 6.12.0-test x86_64\n", ExitCode: 0}
+	case "rpm":
+		if len(args) > 0 && args[0] == "-qa" {
+			return sysenv.CmdResult{Stdout: "openssl\t3.2.2-1\tx86_64\n", ExitCode: 0}
+		}
+		return sysenv.CmdResult{ExitCode: 0}
+	case "dnf":
+		return sysenv.CmdResult{Stdout: "", ExitCode: 0}
+	case "dpkg-query":
+		return sysenv.CmdResult{Stdout: "openssl\topenssl\t3.2.2-1\tamd64\tinstall ok installed\n", ExitCode: 0}
+	case "apt-get":
+		return sysenv.CmdResult{Stdout: "", ExitCode: 0}
+	}
+	return sysenv.CmdResult{ExitCode: 1}
+}
+
+func (noopCLIRunner) LookPath(file string) (string, error) {
+	switch file {
+	case "rpm", "dnf", "dpkg-query", "apt-get":
+		return "/usr/bin/" + file, nil
+	}
+	return "", errors.New("not found")
+}
+
+func TestRunWithDeps_DailyEndToEndWithMockRecAPI(t *testing.T) {
+	var gotReports, gotHeartbeats atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Target-ID") != "tgt_daily_01" || r.Header.Get("X-Agent-Key") != "sa_live_dailykey" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/ingest/reports":
+			if r.Header.Get("Content-Encoding") != "gzip" || r.Header.Get("X-Idempotency-Key") == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			gzr, err := gzip.NewReader(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			defer func() { _ = gzr.Close() }()
+			raw, _ := io.ReadAll(gzr)
+			var rep audit.AuditReport
+			if err := json.Unmarshal(raw, &rep); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if rep.Metadata.SchemaVersion != "2.1" || rep.Metadata.ScanType != "daily_full" || rep.Metadata.Agent == nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if ok, vErr := rep.VerifyIntegrity(); vErr != nil || !ok {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
+			}
+			gotReports.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"data":{"report_id":"` + rep.Metadata.ReportID + `","target_id":"tgt_daily_01","verified_sha256":true,"duplicate":false}}`))
+		case "/api/v1/ingest/heartbeat":
+			gotHeartbeats.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"data":{"status":"ok","server_time":"2026-12-28T03:05:00Z"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	var out, errBuf bytes.Buffer
+	deps := defaultRuntimeDeps()
+	deps.isTTY = func() bool { return false }
+	deps.isStderrTTY = func() bool { return false }
+	deps.runner = noopCLIRunner{}
+
+	err := runWithDeps(context.Background(), []string{
+		"--daily",
+		"--target-id", "tgt_daily_01",
+		"--push-url", srv.URL + "/api/v1/ingest/reports",
+		"--push-key", "sa_live_dailykey",
+		"--tags", "prod,api",
+		"--outbox-dir", filepath.Join(tmp, "outbox"),
+		"--history-dir", filepath.Join(tmp, "history"),
+		"--agent-config", filepath.Join(tmp, "agent.json"),
+		"--user-schedule",
+	}, &out, &errBuf, deps)
+	if err != nil {
+		t.Fatalf("--daily e2e failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "DAILY AUDIT DONE") {
+		t.Fatalf("unexpected stdout: %q", out.String())
+	}
+	if gotReports.Load() != 1 || gotHeartbeats.Load() != 1 {
+		t.Fatalf("expected 1 report and 1 heartbeat, got reports=%d heartbeats=%d (stderr=%s)",
+			gotReports.Load(), gotHeartbeats.Load(), errBuf.String())
 	}
 }
 

@@ -261,8 +261,14 @@ func TestEngine_OfflineDB_KEV_EPSS_And_RestartCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Engine.Run failed: %v", err)
 	}
-	if rep.Metadata.SchemaVersion != "2.0" {
-		t.Fatalf("expected schema 2.0, got %s", rep.Metadata.SchemaVersion)
+	if rep.Metadata.SchemaVersion != "2.1" {
+		t.Fatalf("expected schema 2.1, got %s", rep.Metadata.SchemaVersion)
+	}
+	if rep.Metadata.Agent == nil || !strings.HasPrefix(rep.Metadata.Agent.MachineID, "sha256:") {
+		t.Fatalf("expected AgentIdentity with sha256 machine_id, got %+v", rep.Metadata.Agent)
+	}
+	if ok, vErr := rep.VerifyIntegrity(); vErr != nil || !ok {
+		t.Fatalf("expected valid SHA-256 integrity with AgentIdentity, ok=%t err=%v", ok, vErr)
 	}
 	if rep.RestartStatus == nil || !rep.RestartStatus.Kernel.RebootRequired || len(rep.RestartStatus.Processes) != 1 {
 		t.Fatalf("expected reboot required and 1 stale process, got %+v", rep.RestartStatus)
@@ -309,5 +315,34 @@ func TestV10ReportBackwardCompatibility(t *testing.T) {
 	}
 	if len(rep.Findings) != 1 || rep.Findings[0].Risk != nil {
 		t.Fatalf("unexpected findings in v1.0 report: %+v", rep.Findings)
+	}
+	if rep.Metadata.Agent != nil {
+		t.Fatalf("expected nil Agent in v1.0 report, got %+v", rep.Metadata.Agent)
+	}
+}
+
+func TestV20ReportBackwardCompatibility(t *testing.T) {
+	v20JSON := `{
+  "metadata": {
+    "report_id": "20261225-010203-cafebabe",
+    "schema_version": "2.0",
+    "tool_version": "v1.3.0",
+    "scanned_at": "2026-12-25T01:02:03Z",
+    "hostname": "v20-host",
+    "os_info": {"os_type": "rhel", "pkg_mgr": "rpm", "os_desc": "Rocky Linux 9", "distro_id": "rocky"},
+    "mode": "online",
+    "scan_type": "full-scan",
+    "duration_ms": 200
+  },
+  "summary": {"total": 0},
+  "findings": [],
+  "integrity": {"algorithm": "sha256", "sha256": "dummy"}
+}`
+	var rep AuditReport
+	if err := json.Unmarshal([]byte(v20JSON), &rep); err != nil {
+		t.Fatalf("failed to unmarshal v2.0 report: %v", err)
+	}
+	if rep.Metadata.SchemaVersion != "2.0" || rep.Metadata.Agent != nil {
+		t.Fatalf("unexpected v2.0 metadata: %+v", rep.Metadata)
 	}
 }

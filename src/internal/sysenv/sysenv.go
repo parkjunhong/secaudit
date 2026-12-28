@@ -28,7 +28,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.17.1"
+const FileVersion = "2026.12.28.1"
 
 var dpkgInstalledRe = regexp.MustCompile(`install\s+ok\s+installed`)
 

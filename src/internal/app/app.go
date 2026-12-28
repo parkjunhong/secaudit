@@ -28,13 +28,14 @@ import (
 	"github.com/parkjunhong/secaudit/src/internal/history"
 	"github.com/parkjunhong/secaudit/src/internal/input"
 	"github.com/parkjunhong/secaudit/src/internal/report"
+	"github.com/parkjunhong/secaudit/src/internal/schedule"
 	"github.com/parkjunhong/secaudit/src/internal/sysenv"
 	"github.com/parkjunhong/secaudit/src/internal/ui"
 	"github.com/parkjunhong/ssh-clip-bridge/src/clipbridge"
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.28.2"
+const FileVersion = "2026.12.28.3"
 
 const (
 	issuesURL            = "https://github.com/parkjunhong/secaudit/issues"
@@ -60,6 +61,8 @@ type Options struct {
 	AutoScanOnLaunch bool
 	BridgePort       *int
 	BridgeSocket     string
+	AgentConfigPath  string
+	ScheduleManager  *schedule.Manager
 }
 
 type asyncResultMsg struct {
@@ -90,6 +93,8 @@ type App struct {
 	oscOut               io.Writer
 	bridgePortOverride   *int
 	bridgeSocketOverride string
+	agentConfigPath      string
+	schedMgr             *schedule.Manager
 	blinkTicks           int
 	draggingSplit        bool
 	dragGrabDX           int // 드래그 시작 시 마우스와 경계선 사이의 열 오프셋 (-1..1)
@@ -167,6 +172,8 @@ func NewApp(opts Options) (*App, error) {
 		x11Clip:              clipbridge.NewX11Owner(),
 		bridgePortOverride:   opts.BridgePort,
 		bridgeSocketOverride: opts.BridgeSocket,
+		agentConfigPath:      opts.AgentConfigPath,
+		schedMgr:             opts.ScheduleManager,
 		lastHistoryClickID:   -1,
 		historyClickReleased: true,
 		lastFBClickID:        -1,
@@ -204,6 +211,7 @@ func NewApp(opts Options) (*App, error) {
 	a.reloadHistory()
 	a.rebuildFilteredFindings()
 	a.refreshDefaultExportPath()
+	a.refreshScheduleSummary(context.Background())
 	return a, nil
 }
 
@@ -389,6 +397,9 @@ func (a *App) draw() {
 
 func (a *App) hasActiveTextInput() bool {
 	if a.state.Modal == ui.ModalNote && a.state.NoteField >= 0 && a.state.NoteField <= 2 {
+		return true
+	}
+	if a.state.Modal == ui.ModalSchedule && a.state.ScheduleModal != nil && a.state.ScheduleModal.Field >= 0 && a.state.ScheduleModal.Field <= 4 {
 		return true
 	}
 	if a.state.Modal != ui.ModalNone {
@@ -609,6 +620,42 @@ func (a *App) handleAsyncResult(msg asyncResultMsg) {
 			a.state.PkgChangelog = msg.clText
 		}
 		a.state.PkgDetailScroll = 0
+	case "schedule_ping":
+		a.state.Busy = false
+		a.state.BusyMessage = ""
+		if a.state.ScheduleModal != nil {
+			if msg.err != nil {
+				a.state.ScheduleModal.StatusMsg = "✗ Ping 실패: " + msg.err.Error()
+				a.state.ScheduleModal.StatusIsErr = true
+			} else {
+				a.state.ScheduleModal.StatusMsg = msg.clText
+				a.state.ScheduleModal.StatusIsErr = false
+			}
+		}
+		if msg.err != nil {
+			a.setToast("rec-api Ping 실패: "+msg.err.Error(), true)
+		} else {
+			a.setToast(msg.clText, false)
+		}
+	case "schedule_flush":
+		a.state.Busy = false
+		a.state.BusyMessage = ""
+		a.refreshScheduleSummary(context.Background())
+		if a.state.ScheduleModal != nil {
+			a.state.ScheduleModal.OutboxPending = a.state.OutboxPending
+			if msg.err != nil {
+				a.state.ScheduleModal.StatusMsg = "✗ Outbox 전송 실패: " + msg.err.Error()
+				a.state.ScheduleModal.StatusIsErr = true
+			} else {
+				a.state.ScheduleModal.StatusMsg = "✓ " + msg.clText
+				a.state.ScheduleModal.StatusIsErr = false
+			}
+		}
+		if msg.err != nil {
+			a.setToast("Outbox 전송 실패: "+msg.err.Error(), true)
+		} else {
+			a.setToast(msg.clText, false)
+		}
 	case "audit":
 		a.state.Busy = false
 		a.state.BusyMessage = ""
@@ -731,6 +778,10 @@ func (a *App) handleMouseButtons(ctx context.Context, ev *tcell.EventMouse) {
 	}
 	if a.state.Modal == ui.ModalFileBrowser {
 		a.handleFileBrowserMouse(ev, scrollLines)
+		return
+	}
+	if a.state.Modal == ui.ModalSchedule {
+		a.handleScheduleModalMouse(ctx, ev)
 		return
 	}
 	if a.state.Modal != ui.ModalNone {
@@ -994,7 +1045,7 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 
 	// 1) 모달 우선 처리
 	if a.state.Modal != ui.ModalNone {
-		return a.handleModalKey(ev)
+		return a.handleModalKey(ctx, ev)
 	}
 
 	// 2) 검색 입력 모드
@@ -1019,7 +1070,7 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 		}
 		if a.state.Modal != ui.ModalNone {
 			if kr.NormalizedRune != 0 {
-				if a.handleModalKey(tcell.NewEventKey(tcell.KeyRune, kr.NormalizedRune, tcell.ModNone)) {
+				if a.handleModalKey(ctx, tcell.NewEventKey(tcell.KeyRune, kr.NormalizedRune, tcell.ModNone)) {
 					return true
 				}
 			}
@@ -1136,6 +1187,8 @@ func (a *App) dispatchAction(ctx context.Context, act input.Action) bool {
 		a.state.ConfigCopy = a.cfgMgr.Get()
 		a.state.SettingsField = 0
 		a.state.Modal = ui.ModalSettings
+	case input.ActionSchedule:
+		a.openScheduleModal(ctx)
 	case input.ActionHelp:
 		a.state.Modal = ui.ModalHelp
 	case input.ActionConfirm:
@@ -1169,8 +1222,11 @@ func (a *App) dispatchAction(ctx context.Context, act input.Action) bool {
 	return false
 }
 
-func (a *App) handleModalKey(ev *tcell.EventKey) bool {
+func (a *App) handleModalKey(ctx context.Context, ev *tcell.EventKey) bool {
 	switch a.state.Modal {
+	case ui.ModalSchedule:
+		a.handleScheduleModalKey(ctx, ev)
+		return false
 	case ui.ModalQuit:
 		if ev.Key() == tcell.KeyEnter {
 			return true

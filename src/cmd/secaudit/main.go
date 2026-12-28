@@ -149,6 +149,29 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 
 	debugLog(stderr, opts.Verbose, "config=%s history=%s db=%s online=%t workers=%d", cfgMgr.ConfigPath(), histDir, dbDir, onlineMode, workers)
 
+	// 0.0) 중앙 플랫폼 연동 및 스케줄 관리 명령
+	if opts.SetupSchedule {
+		return runSetupScheduleCommand(ctx, opts, stdout, stderr, deps)
+	}
+	if opts.ScheduleStatus {
+		return runScheduleStatusCommand(ctx, opts, stdout, stderr, deps)
+	}
+	if opts.RemoveSchedule {
+		return runRemoveScheduleCommand(ctx, opts, stdout, stderr, deps)
+	}
+	if opts.Ping {
+		return runPingCommand(ctx, opts, stdout, stderr, deps)
+	}
+	if opts.Heartbeat {
+		return runHeartbeatCommand(ctx, opts, stdout, stderr, deps)
+	}
+	if opts.FlushOutbox {
+		return runFlushOutboxCommand(ctx, opts, stdout, stderr, deps)
+	}
+	if opts.Daily {
+		return runDailyCommand(ctx, opts, engine, cfg, histStore, stdout, stderr, deps)
+	}
+
 	// 0) 오프라인 취약점 DB 관리 명령 (--db-sync / --db-export / --db-import)
 	if opts.DBSync {
 		if opts.Offline {
@@ -409,16 +432,17 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 		}
 		if opts.TUI || (opts.Format == "" && opts.OutputFile == "" && deps.isTTY != nil && deps.isTTY()) {
 			return deps.runTUI(ctx, app.Options{
-				Engine:        engine,
-				ConfigManager: cfgMgr,
-				HistoryStore:  histStore,
-				InitialReport: rep,
-				InitialPath:   loadedPath,
-				VersionTitle:  FormatVersionTitle(),
-				ShortTitle:    fmt.Sprintf("%s %s", config.AppName, Version),
-				OnlineMode:    onlineMode,
-				BridgePort:    opts.BridgePort,
-				BridgeSocket:  opts.BridgeSocket,
+				Engine:          engine,
+				ConfigManager:   cfgMgr,
+				HistoryStore:    histStore,
+				InitialReport:   rep,
+				InitialPath:     loadedPath,
+				VersionTitle:    FormatVersionTitle(),
+				ShortTitle:      fmt.Sprintf("%s %s", config.AppName, Version),
+				OnlineMode:      onlineMode,
+				BridgePort:      opts.BridgePort,
+				BridgeSocket:    opts.BridgeSocket,
+				AgentConfigPath: opts.AgentConfigPath,
 			})
 		}
 		return outputReport(stdout, stderr, rep, opts, deps)
@@ -431,14 +455,15 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 			return &exitError{code: 1, err: ErrNotTTY}
 		}
 		return deps.runTUI(ctx, app.Options{
-			Engine:        engine,
-			ConfigManager: cfgMgr,
-			HistoryStore:  histStore,
-			VersionTitle:  FormatVersionTitle(),
-			ShortTitle:    fmt.Sprintf("%s %s", config.AppName, Version),
-			OnlineMode:    onlineMode,
-			BridgePort:    opts.BridgePort,
-			BridgeSocket:  opts.BridgeSocket,
+			Engine:          engine,
+			ConfigManager:   cfgMgr,
+			HistoryStore:    histStore,
+			VersionTitle:    FormatVersionTitle(),
+			ShortTitle:      fmt.Sprintf("%s %s", config.AppName, Version),
+			OnlineMode:      onlineMode,
+			BridgePort:      opts.BridgePort,
+			BridgeSocket:    opts.BridgeSocket,
+			AgentConfigPath: opts.AgentConfigPath,
 		})
 	}
 
@@ -502,16 +527,17 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 			return &exitError{code: 1, err: ErrNotTTY}
 		}
 		return deps.runTUI(ctx, app.Options{
-			Engine:        engine,
-			ConfigManager: cfgMgr,
-			HistoryStore:  histStore,
-			InitialReport: rep,
-			InitialPath:   savedPath,
-			VersionTitle:  FormatVersionTitle(),
-			ShortTitle:    fmt.Sprintf("%s %s", config.AppName, Version),
-			OnlineMode:    onlineMode,
-			BridgePort:    opts.BridgePort,
-			BridgeSocket:  opts.BridgeSocket,
+			Engine:          engine,
+			ConfigManager:   cfgMgr,
+			HistoryStore:    histStore,
+			InitialReport:   rep,
+			InitialPath:     savedPath,
+			VersionTitle:    FormatVersionTitle(),
+			ShortTitle:      fmt.Sprintf("%s %s", config.AppName, Version),
+			OnlineMode:      onlineMode,
+			BridgePort:      opts.BridgePort,
+			BridgeSocket:    opts.BridgeSocket,
+			AgentConfigPath: opts.AgentConfigPath,
 		})
 	}
 
