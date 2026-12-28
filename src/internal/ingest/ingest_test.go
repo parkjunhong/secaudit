@@ -49,7 +49,9 @@ func sampleReport(id string) *audit.AuditReport {
 		},
 		Findings: []audit.Finding{},
 	}
-	_ = rep.SealIntegrity()
+	if err := rep.SealIntegrity(); err != nil {
+		panic(err)
+	}
 	return rep
 }
 

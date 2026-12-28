@@ -124,9 +124,13 @@ func (o *Outbox) Enqueue(rep *audit.AuditReport) (string, error) {
 		Status:     "pending",
 	}
 	if mRaw, mErr := json.MarshalIndent(meta, "", "  "); mErr == nil {
-		_ = writeAtomic0600(metaPath, append(mRaw, '\n'))
+		if wErr := writeAtomic0600(metaPath, append(mRaw, '\n')); wErr != nil {
+			return payloadPath, fmt.Errorf("Outbox 메타데이터 저장 실패: %w", wErr)
+		}
 	}
-	_, _ = o.Prune()
+	if _, pErr := o.Prune(); pErr != nil {
+		return payloadPath, nil
+	}
 	return payloadPath, nil
 }
 
@@ -175,8 +179,12 @@ func (o *Outbox) Flush(ctx context.Context, client *Client, onProgress func(labe
 			if resp != nil && len(resp.Warnings) > 0 {
 				res.Warnings = append(res.Warnings, resp.Warnings...)
 			}
-			_ = os.Remove(fpath)
-			_ = os.Remove(metaPath)
+			if rmErr := os.Remove(fpath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				res.LastError = rmErr
+			}
+			if rmErr := os.Remove(metaPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				res.LastError = rmErr
+			}
 			continue
 		}
 
@@ -261,8 +269,9 @@ func (o *Outbox) Prune() (int, error) {
 	for _, fpath := range files {
 		fi, sErr := os.Stat(fpath)
 		if sErr == nil && o.RetentionDays > 0 && fi.ModTime().UTC().Before(cutoff) {
-			_ = os.Remove(fpath)
-			_ = os.Remove(strings.TrimSuffix(fpath, ".json") + ".meta.json")
+			if rmErr := removeOutboxPair(fpath); rmErr != nil {
+				return pruned, rmErr
+			}
 			pruned++
 			continue
 		}
@@ -272,9 +281,9 @@ func (o *Outbox) Prune() (int, error) {
 	if o.MaxItems > 0 && len(kept) > o.MaxItems {
 		excess := len(kept) - o.MaxItems
 		for i := 0; i < excess; i++ {
-			fpath := kept[i]
-			_ = os.Remove(fpath)
-			_ = os.Remove(strings.TrimSuffix(fpath, ".json") + ".meta.json")
+			if rmErr := removeOutboxPair(kept[i]); rmErr != nil {
+				return pruned, rmErr
+			}
 			pruned++
 		}
 	}
@@ -314,7 +323,9 @@ func (o *Outbox) moveToDeadLetter(payloadPath, metaPath string, meta OutboxItemM
 	if err := os.Rename(payloadPath, dstPayload); err != nil {
 		return err
 	}
-	_ = os.Remove(metaPath)
+	if rmErr := os.Remove(metaPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		return rmErr
+	}
 	saveOutboxMeta(dstMeta, meta)
 	return nil
 }
@@ -333,8 +344,21 @@ func loadOutboxMeta(path string) OutboxItemMeta {
 
 func saveOutboxMeta(path string, meta OutboxItemMeta) {
 	if raw, err := json.MarshalIndent(meta, "", "  "); err == nil {
-		_ = writeAtomic0600(path, append(raw, '\n'))
+		if wErr := writeAtomic0600(path, append(raw, '\n')); wErr != nil {
+			return
+		}
 	}
+}
+
+func removeOutboxPair(payloadPath string) error {
+	if err := os.Remove(payloadPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	metaPath := strings.TrimSuffix(payloadPath, ".json") + ".meta.json"
+	if err := os.Remove(metaPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func extractReportIDFromJSON(raw []byte) string {
@@ -355,7 +379,9 @@ func writeAtomic0600(path string, data []byte) error {
 		return err
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
+		if rmErr := os.Remove(tmp); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return fmt.Errorf("권한 설정 실패(%v) 및 임시 파일 정리 실패: %w", err, rmErr)
+		}
 		return err
 	}
 	return os.Rename(tmp, path)

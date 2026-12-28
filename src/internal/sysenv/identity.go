@@ -222,7 +222,11 @@ func detectOutboundPrimaryIP() string {
 	if err != nil {
 		return ""
 	}
-	defer func() { _ = conn.Close() }()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			return
+		}
+	}()
 	localAddr, ok := conn.LocalAddr().(*net.UDPAddr)
 	if !ok || localAddr.IP == nil || localAddr.IP.IsLoopback() {
 		return ""

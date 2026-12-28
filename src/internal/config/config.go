@@ -22,7 +22,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.28.2"
+const FileVersion = "2026.12.28.3"
 
 // 애플리케이션 식별자 및 메타데이터 상수입니다.
 const (

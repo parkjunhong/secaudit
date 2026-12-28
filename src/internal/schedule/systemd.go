@@ -171,7 +171,9 @@ func (m *Manager) removeSystemd(ctx context.Context, userScope bool) ([]string, 
 		return nil, err
 	}
 	if m.Runner != nil {
-		_ = m.runSystemctl(ctx, userScope, "disable", "--now", systemdTimerName)
+		if res := m.runSystemctl(ctx, userScope, "disable", "--now", systemdTimerName); res.ExitCode != 0 && res.Err != nil {
+			// 타이머가 이미 비활성/미설치 상태여도 유닛 파일 정리를 계속 진행합니다.
+		}
 	}
 	var removed []string
 	for _, p := range []string{tmrPath, svcPath} {
@@ -182,7 +184,9 @@ func (m *Manager) removeSystemd(ctx context.Context, userScope bool) ([]string, 
 		}
 	}
 	if len(removed) > 0 && m.Runner != nil {
-		_ = m.runSystemctl(ctx, userScope, "daemon-reload")
+		if res := m.runSystemctl(ctx, userScope, "daemon-reload"); res.ExitCode != 0 {
+			return removed, fmt.Errorf("systemctl daemon-reload 실패: %s", strings.TrimSpace(res.Stderr))
+		}
 	}
 	return removed, nil
 }
