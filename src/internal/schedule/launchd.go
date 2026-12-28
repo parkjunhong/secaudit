@@ -122,7 +122,11 @@ func (m *Manager) setupLaunchd(ctx context.Context, spec Spec) error {
 
 	if m.Runner != nil {
 		domain := m.launchdDomain(spec.UserScope)
-		_ = m.Runner.Run(ctx, 10*time.Second, nil, "launchctl", "bootout", domain, plistPath)
+		// 기존 등록이 남아 있을 수 있으므로 bootout 결과와 무관하게 bootstrap을 이어서 수행합니다.
+		bootoutRes := m.Runner.Run(ctx, 10*time.Second, nil, "launchctl", "bootout", domain, plistPath)
+		if bootoutRes.ExitCode != 0 && bootoutRes.Err != nil {
+			// 미등록 상태의 bootout 오류는 정상 케이스
+		}
 		res := m.Runner.Run(ctx, 10*time.Second, nil, "launchctl", "bootstrap", domain, plistPath)
 		if res.ExitCode != 0 {
 			return fmt.Errorf("launchctl bootstrap 실패: %s", strings.TrimSpace(res.Stderr))
@@ -154,7 +158,10 @@ func (m *Manager) removeLaunchd(ctx context.Context, userScope bool) ([]string, 
 		return nil, err
 	}
 	if m.Runner != nil {
-		_ = m.Runner.Run(ctx, 10*time.Second, nil, "launchctl", "bootout", m.launchdDomain(userScope), plistPath)
+		bootoutRes := m.Runner.Run(ctx, 10*time.Second, nil, "launchctl", "bootout", m.launchdDomain(userScope), plistPath)
+		if bootoutRes.ExitCode != 0 && bootoutRes.Err != nil {
+			// 이미 언로드된 상태여도 plist 파일 제거를 계속 진행합니다.
+		}
 	}
 	if err := os.Remove(plistPath); err == nil {
 		return []string{plistPath}, nil

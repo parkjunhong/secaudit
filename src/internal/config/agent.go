@@ -246,7 +246,9 @@ func SaveAgentConfig(path string, cfg AgentConfig, isSystem bool) error {
 		return fmt.Errorf("에이전트 설정 임시 파일 저장 실패: %w", err)
 	}
 	if err := os.Chmod(tmpPath, fileMode); err != nil {
-		_ = os.Remove(tmpPath)
+		if rmErr := os.Remove(tmpPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return fmt.Errorf("에이전트 설정 권한 설정 실패(%v) 및 임시 파일 정리 실패: %w", err, rmErr)
+		}
 		return fmt.Errorf("에이전트 설정 권한 설정 실패: %w", err)
 	}
 	return os.Rename(tmpPath, p)
@@ -274,7 +276,9 @@ func SaveAgentKey(path, rawKey string) error {
 		return fmt.Errorf("연동 KEY 임시 파일 저장 실패: %w", err)
 	}
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		_ = os.Remove(tmpPath)
+		if rmErr := os.Remove(tmpPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return fmt.Errorf("연동 KEY 권한 설정 실패(%v) 및 임시 파일 정리 실패: %w", err, rmErr)
+		}
 		return fmt.Errorf("연동 KEY 권한 설정 실패: %w", err)
 	}
 	return os.Rename(tmpPath, p)

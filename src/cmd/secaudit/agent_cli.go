@@ -594,17 +594,28 @@ func acquirePIDLock(lockPath string) (func(), error) {
 				}
 			}
 			// Stale lock 정리 후 재시도
-			_ = os.Remove(lockPath)
+			if rmErr := os.Remove(lockPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				return nil, fmt.Errorf("만료된 락 파일 정리 실패 (%s): %w", lockPath, rmErr)
+			}
 			f, err = create()
 		}
 		if err != nil {
 			return nil, fmt.Errorf("--daily 락 획득 실패 (%s): %w", lockPath, err)
 		}
 	}
-	_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
-	_ = f.Close()
+	if _, wErr := fmt.Fprintf(f, "%d\n", os.Getpid()); wErr != nil {
+		if clErr := f.Close(); clErr != nil {
+			return nil, fmt.Errorf("락 파일 기록 실패(%v) 및 닫기 실패: %w", wErr, clErr)
+		}
+		return nil, fmt.Errorf("락 파일 PID 기록 실패: %w", wErr)
+	}
+	if clErr := f.Close(); clErr != nil {
+		return nil, fmt.Errorf("락 파일 닫기 실패: %w", clErr)
+	}
 	return func() {
-		_ = os.Remove(lockPath)
+		if rmErr := os.Remove(lockPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return
+		}
 	}, nil
 }
 

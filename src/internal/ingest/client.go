@@ -31,7 +31,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.28.1"
+const FileVersion = "2026.12.28.2"
 
 // rec-api 프로토콜 제한 및 기본값 상수입니다.
 const (
@@ -288,7 +288,9 @@ func (c *Client) SendRawReport(ctx context.Context, reportID string, rawJSON []b
 		var gzBuf bytes.Buffer
 		gzw := gzip.NewWriter(&gzBuf)
 		if _, err := gzw.Write(rawJSON); err != nil {
-			_ = gzw.Close()
+			if clErr := gzw.Close(); clErr != nil {
+				return nil, fmt.Errorf("gzip 압축 실패(%v) 및 종료 실패: %w", err, clErr)
+			}
 			return nil, fmt.Errorf("gzip 압축 실패: %w", err)
 		}
 		if err := gzw.Close(); err != nil {
