@@ -1724,12 +1724,12 @@ func renderCopyModal(screen tcell.Screen, w, h int, st RenderState) {
 	var hintLines []string
 	if strings.TrimSpace(st.CopyModalHint) != "" {
 		hintLines = strings.Split(strings.TrimRight(st.CopyModalHint, "\n"), "\n")
-		if len(hintLines) > 3 {
-			hintLines = hintLines[:3]
+		if len(hintLines) > 5 {
+			hintLines = hintLines[:5]
 		}
 	}
 
-	mh := minInt(h-4, 14+len(hintLines))
+	mh := minInt(h-4, 12+len(hintLines))
 	if mh < 9+len(hintLines) {
 		mh = maxInt(8, h-2)
 	}

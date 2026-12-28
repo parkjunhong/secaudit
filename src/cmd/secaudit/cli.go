@@ -22,7 +22,7 @@ import (
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.25.2"
+const FileVersion = "2026.12.28.1"
 
 // 빌드 시 -ldflags로 주입되는 버전 메타데이터입니다.
 var (
@@ -582,8 +582,8 @@ func WriteHelp(w io.Writer) {
   --workers <N>                원격 보안 권고 병렬 조회 워커 수 (기본값: 4, 범위: 1 ~ 16).
   --config <경로>              설정 파일(config.json) 경로 지정.
   --history-dir <경로>         로컬 감사 이력 저장 디렉토리 지정.
-  --bridge-port <포트>         원격 SSH 클립보드 브릿지(DOCKMON1) 루프백 포트 (기본값: 24891, 0: 비활성).
-  --bridge-socket <경로>       원격 SSH 클립보드 브릿지 Unix 도메인 소켓 경로 (지정 시 TCP보다 우선).
+  --bridge-port <포트>         원격 공용 ssh-clip-bridge 루프백 포트 (기본값: 24891, 0: 비활성).
+  --bridge-socket <경로>       원격 공용 ssh-clip-bridge Unix 도메인 소켓 경로 (지정 시 TCP보다 우선).
   --verbose                    상세 디버그 정보를 표준 에러(stderr)로 출력합니다.
   --version                    버전 정보 출력 후 종료합니다.
   --help                       이 도움말을 출력하고 종료합니다.
