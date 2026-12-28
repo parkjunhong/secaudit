@@ -48,6 +48,7 @@ const (
 	ModalQuit
 	ModalFileBrowser
 	ModalCopy
+	ModalSelection
 )
 
 // FileBrowserEntry는 파일 탐색기 모달에 표시되는 단일 디렉토리/파일 항목입니다.
@@ -139,6 +140,7 @@ type HitMap struct {
 	Filters            []HitRegion
 	LeftPane           PanelRect
 	RightPane          PanelRect
+	CompliancePane     PanelRect
 	SplitArea          PanelRect
 	SplitBorderX       int
 	ListRows           []HitRegion
@@ -151,6 +153,8 @@ type HitMap struct {
 	FileBrowserListH   int
 	FileBrowserRows    []HitRegion
 	FileBrowserButtons []HitRegion
+	SelectionMenuRect  PanelRect
+	SelectionMenuRows  []HitRegion
 	MaxDetailScroll    int
 	MaxPkgDetailScroll int
 	MaxDiffScroll      int
@@ -262,6 +266,10 @@ type RenderState struct {
 	CopyModalText  string
 	CopyModalHint  string
 
+	// 패널 영역 한정 Ctrl+좌클릭 텍스트 선택 오버레이 및 SELECTION 플로팅 메뉴
+	PanelSelection *PanelSelectionOverlay
+	SelectionMenu  *SelectionMenuState
+
 	// Modal 상태
 	Modal         ModalKind
 	NoteField     int // 0: 소견, 1: 예외사유, 2: 기한, 3: 예외승인 토글
@@ -320,6 +328,9 @@ func Render(screen tcell.Screen, st RenderState) HitMap {
 	}
 
 	renderSplitDecor(screen, st, hm)
+	if st.PanelSelection != nil {
+		RenderPanelSelectionOverlay(screen, *st.PanelSelection)
+	}
 	renderActionAndFooter(screen, w, h, st, splitHintText(st, hm))
 
 	if st.Modal != ModalNone {
@@ -405,6 +416,7 @@ func renderComplianceTab(screen tcell.Screen, area PanelRect, st RenderState, hm
 	if area.H < 4 || area.W < 20 {
 		return
 	}
+	hm.CompliancePane = area
 	DrawBox(screen, area, st.Theme.BorderFocus, " [6] OS 보안 컴플라이언스 (KISA · CIS) ", st.Theme.BorderFocus)
 	x := area.X + 2
 	y := area.Y + 1
@@ -1591,6 +1603,10 @@ func renderActionAndFooter(screen tcell.Screen, w, h int, st RenderState, splitH
 }
 
 func renderModal(screen tcell.Screen, w, h int, st RenderState, hm *HitMap) {
+	if st.Modal == ModalSelection {
+		renderSelectionMenu(screen, w, h, st, hm)
+		return
+	}
 	mw := minInt(w-8, 72)
 	mh := minInt(h-6, 18)
 	if mw < 36 {
@@ -1676,7 +1692,8 @@ func renderModal(screen tcell.Screen, w, h int, st RenderState, hm *HitMap) {
 			"↑↓ / j k / 휠   : 목록 이동 또는 상세·Diff 목록 스크롤",
 			"f / o / /       : [Findings] 상태 필터 / 정렬 순환 / 키워드 검색",
 			"n               : [Findings] 선택 항목 감사자 소견·예외 승인(Waiver) 편집",
-			"c / y           : 현재 패널 핵심 항목 복사 (조치명령/패키지/Diff, X11+OSC52)",
+			"c / y           : 현재 패널 핵심 항목 복사 (조치명령/패키지/Diff, ssh-clip-bridge+OSC52)",
+			"Ctrl+좌클릭드래그 : 패널 내부 영역 문자열 선택 후 SELECTION 메뉴 복사",
 			"s / e / r       : 이력 저장 / Export 탭 이동 / 전체 시스템 재스캔",
 			"b / d / x       : [History] 기준(★) 지정·해제 / Diff 비교 / 이력 삭제 (더블클릭 열기)",
 			"Ctrl+O / ←→     : [Export] 파일 탐색기 열기 / 입력창 커서 이동 (마우스 클릭 지원)",
