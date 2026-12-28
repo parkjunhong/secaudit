@@ -17,10 +17,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/parkjunhong/ssh-clip-bridge/src/clipbridge"
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.25.1"
+const FileVersion = "2026.12.28.1"
 
 // 애플리케이션 식별자 및 메타데이터 상수입니다.
 const (
@@ -55,7 +57,7 @@ const (
 	DefaultRetentionDays       = 90
 	DefaultDBStaleDays         = 14
 	DefaultExportFormat        = "json"
-	DefaultClipboardBridgePort = 24891
+	DefaultClipboardBridgePort = clipbridge.DefaultPort
 )
 
 // 탭별 패널 폭 비율(split_ratios) 키 및 커서 모양(pointer_shape) 설정값 상수입니다.

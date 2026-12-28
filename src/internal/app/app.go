@@ -24,17 +24,17 @@ import (
 	"github.com/parkjunhong/secaudit/src/internal/advisory"
 	"github.com/parkjunhong/secaudit/src/internal/audit"
 	"github.com/parkjunhong/secaudit/src/internal/changelog"
-	"github.com/parkjunhong/secaudit/src/internal/clipboard"
 	"github.com/parkjunhong/secaudit/src/internal/config"
 	"github.com/parkjunhong/secaudit/src/internal/history"
 	"github.com/parkjunhong/secaudit/src/internal/input"
 	"github.com/parkjunhong/secaudit/src/internal/report"
 	"github.com/parkjunhong/secaudit/src/internal/sysenv"
 	"github.com/parkjunhong/secaudit/src/internal/ui"
+	"github.com/parkjunhong/ssh-clip-bridge/src/clipbridge"
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.25.2"
+const FileVersion = "2026.12.28.1"
 
 const (
 	issuesURL            = "https://github.com/parkjunhong/secaudit/issues"
@@ -86,7 +86,8 @@ type App struct {
 	hitMap               ui.HitMap
 	allPackages          []sysenv.PackageInfo
 	filteredPkgs         []sysenv.PackageInfo
-	x11Clip              *clipboard.X11Owner
+	x11Clip              *clipbridge.X11Owner
+	oscOut               io.Writer
 	bridgePortOverride   *int
 	bridgeSocketOverride string
 	blinkTicks           int
@@ -157,7 +158,7 @@ func NewApp(opts Options) (*App, error) {
 		versionTitle:         opts.VersionTitle,
 		currentPath:          opts.InitialPath,
 		osInfo:               osInfo,
-		x11Clip:              clipboard.NewX11Owner(),
+		x11Clip:              clipbridge.NewX11Owner(),
 		bridgePortOverride:   opts.BridgePort,
 		bridgeSocketOverride: opts.BridgeSocket,
 		lastHistoryClickID:   -1,
@@ -1879,7 +1880,7 @@ func (a *App) copyCurrentContext() {
 	a.copyText(label, text)
 }
 
-func (a *App) bridgeOptions() clipboard.BridgeOptions {
+func (a *App) bridgeOptions() clipbridge.BridgeOptions {
 	cfg := a.cfgMgr.Get()
 	port := cfg.ClipboardBridgePort
 	if a.bridgePortOverride != nil {
@@ -1889,18 +1890,27 @@ func (a *App) bridgeOptions() clipboard.BridgeOptions {
 	if strings.TrimSpace(a.bridgeSocketOverride) != "" {
 		sock = config.ExpandPath(a.bridgeSocketOverride)
 	}
-	return clipboard.BridgeOptions{
+	return clipbridge.BridgeOptions{
 		Port:       port,
 		SocketPath: sock,
 	}
 }
 
-// copyText는 로컬 도구 -> X11 -> SSH 브릿지(DOCKMON1) -> OSC 52 순으로 복사를 시도합니다.
+// copyText는 로컬 도구(CLIPBOARD+PRIMARY) -> X11 -> 공용 ssh-clip-bridge -> OSC 52 순으로 복사를 시도합니다.
 // 클립보드 반영이 확정되었거나 실패하여 별도 복사 모달을 열지 않은 경우 true를 반환합니다.
 func (a *App) copyText(label, text string) bool {
-	bridgeOpts := a.bridgeOptions()
-	res, err := clipboard.CopyDetailed(text, a.x11Clip, a.screen.SetClipboard, os.Stdout, bridgeOpts)
-	if err != nil {
+	opts := clipbridge.DefaultCopyOptions()
+	opts.Bridge = a.bridgeOptions()
+	opts.X11Owner = a.x11Clip
+	opts.SetScreenClip = a.screen.SetClipboard
+	if a.oscOut != nil {
+		opts.OSC52Writer = a.oscOut
+	} else {
+		opts.OSC52Writer = os.Stdout
+	}
+
+	res, err := clipbridge.Copy(context.Background(), text, opts)
+	if err != nil && res.BridgeErr == nil && res.SetupHint == "" {
 		a.setToast("클립보드 복사 실패: "+err.Error(), true)
 		return true
 	}
@@ -1910,22 +1920,22 @@ func (a *App) copyText(label, text string) bool {
 		return true
 	}
 
-	// 최선책(SSH 브릿지)에 오류가 발생한 경우에만 SSH 브릿지 설정 안내를 표시하고,
+	// 최선책(ssh-clip-bridge)에 오류가 발생한 경우에만 공용 브릿지 설치·구성 안내를 표시하고,
 	// 차선책(OSC52 전송 + 마우스 캡처 해제 터미널 드래그 복사 팝업)을 함께 제공합니다.
-	port := bridgeOpts.Port
-	if port <= 0 {
-		port = config.DefaultClipboardBridgePort
+	setupHint := strings.TrimSpace(res.SetupHint)
+	if setupHint == "" {
+		setupHint = clipbridge.SetupHintMessage()
 	}
 	var hintLines []string
-	if res.BridgeErr != "" {
-		hintLines = append(hintLines, fmt.Sprintf("⚠ SSH 브릿지 오류(%s) -> 차선책(OSC52 전송 + 드래그 복사)으로 전환되었습니다.", res.BridgeErr))
-		hintLines = append(hintLines, fmt.Sprintf("ℹ SSH 브릿지 안내: 로컬 PC 브릿지 데몬 실행 + ~/.ssh/config 에 'RemoteForward 127.0.0.1:%d 127.0.0.1:%d' 설정", port, port))
+	if res.BridgeErr != nil {
+		hintLines = append(hintLines, fmt.Sprintf("⚠ SSH 브릿지 오류(%v) -> 차선책(OSC52 전송 + 드래그 복사)으로 전환되었습니다.", res.BridgeErr))
+		hintLines = append(hintLines, setupHint)
 	} else if res.VTEWarning {
 		hintLines = append(hintLines, "ℹ VTE 터미널(Terminator 등)은 OSC52를 지원하지 않습니다. 아래 텍스트를 드래그해 Ctrl+Shift+C로 복사하세요.")
-		hintLines = append(hintLines, fmt.Sprintf("ℹ SSH 브릿지 안내: 로컬 PC 브릿지 데몬 + ~/.ssh/config 'RemoteForward 127.0.0.1:%d 127.0.0.1:%d' 설정 시 무팝업 즉시 복사", port, port))
+		hintLines = append(hintLines, setupHint)
 	} else {
 		hintLines = append(hintLines, "ℹ OSC52 시퀀스를 전송했습니다. 미지원 터미널에서는 아래 텍스트를 드래그해 복사하세요.")
-		hintLines = append(hintLines, fmt.Sprintf("ℹ SSH 브릿지 안내: 로컬 PC 브릿지 데몬 + ~/.ssh/config 'RemoteForward 127.0.0.1:%d 127.0.0.1:%d' 설정 시 무팝업 즉시 복사", port, port))
+		hintLines = append(hintLines, setupHint)
 	}
 	a.state.CopyModalTitle = label + " 복사"
 	a.state.CopyModalText = text
