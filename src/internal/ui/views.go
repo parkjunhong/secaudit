@@ -49,6 +49,7 @@ const (
 	ModalFileBrowser
 	ModalCopy
 	ModalSelection
+	ModalSchedule
 )
 
 // FileBrowserEntry는 파일 탐색기 모달에 표시되는 단일 디렉토리/파일 항목입니다.
@@ -155,6 +156,8 @@ type HitMap struct {
 	FileBrowserButtons []HitRegion
 	SelectionMenuRect  PanelRect
 	SelectionMenuRows  []HitRegion
+	ScheduleTextInputs []TextInputHit
+	ScheduleButtons    []HitRegion
 	MaxDetailScroll    int
 	MaxPkgDetailScroll int
 	MaxDiffScroll      int
@@ -280,6 +283,11 @@ type RenderState struct {
 	SettingsField int
 	ConfigCopy    config.Config
 
+	// 중앙 플랫폼 연동 및 일일 스케줄 상태 (헤더 배지 + [F4] 모달)
+	ScheduleBadgeText string
+	OutboxPending     int
+	ScheduleModal     *ScheduleModalState
+
 	// [5] Export 파일 탐색기 모달 상태
 	FBDir        string
 	FBFileName   string
@@ -401,6 +409,12 @@ func renderHeader(screen tcell.Screen, w int, st RenderState) PanelRect {
 			if st.Report.Summary.RebootRequired {
 				extra += " │ 🔄Reboot"
 			}
+		}
+		if st.ScheduleBadgeText != "" {
+			extra += " │ " + st.ScheduleBadgeText
+		}
+		if st.OutboxPending > 0 {
+			extra += fmt.Sprintf(" │ 📤Outbox:%d", st.OutboxPending)
 		}
 		tail = fmt.Sprintf(" │ %s │ %s%s │ %s", osDesc, mode, extra, clock)
 	}
@@ -1597,7 +1611,7 @@ func renderActionAndFooter(screen tcell.Screen, w, h int, st RenderState, splitH
 		authorX = 0
 	}
 
-	hint := " [1-5/Shift+Tab]탭 [Tab]패널 [z]최대화 [Shift+←→/드래그]폭 [=]45% [F3]설정 [?]도움말 [q]종료"
+	hint := " [1-6/Shift+Tab]탭 [Tab]패널 [z]최대화 [F3]설정 [F4]스케줄 [?]도움말 [q]종료"
 	DrawString(screen, 0, footerY, TruncateDisplay(hint, authorX-1, "…"), st.Theme.Footer)
 	DrawString(screen, authorX, footerY, authorBadge, st.Theme.FooterAuthor)
 }
@@ -1605,6 +1619,10 @@ func renderActionAndFooter(screen tcell.Screen, w, h int, st RenderState, splitH
 func renderModal(screen tcell.Screen, w, h int, st RenderState, hm *HitMap) {
 	if st.Modal == ModalSelection {
 		renderSelectionMenu(screen, w, h, st, hm)
+		return
+	}
+	if st.Modal == ModalSchedule {
+		renderScheduleModal(screen, w, h, st, hm)
 		return
 	}
 	mw := minInt(w-8, 72)
@@ -1697,7 +1715,7 @@ func renderModal(screen tcell.Screen, w, h int, st RenderState, hm *HitMap) {
 			"s / e / r       : 이력 저장 / Export 탭 이동 / 전체 시스템 재스캔",
 			"b / d / x       : [History] 기준(★) 지정·해제 / Diff 비교 / 이력 삭제 (더블클릭 열기)",
 			"Ctrl+O / ←→     : [Export] 파일 탐색기 열기 / 입력창 커서 이동 (마우스 클릭 지원)",
-			"F3 / q / Esc    : 설정 / 종료 확인 / 모달 닫기 (비영문 키보드 단축키 전역 지원)",
+			"F3 / F4 / q / Esc : 설정 / 플랫폼·스케줄 관리 / 종료 확인 / 모달 닫기 (비영문 키보드 지원)",
 		}
 		for i, hl := range helpLines {
 			if rect.Y+2+i >= rect.Y+rect.H-2 {

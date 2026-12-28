@@ -27,10 +27,10 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.23.3"
+const FileVersion = "2026.12.28.1"
 
-// SchemaVersion은 AuditReport JSON 스키마 버전입니다 (v1.x 보고서와 역방향 호환).
-const SchemaVersion = "2.0"
+// SchemaVersion은 AuditReport JSON 스키마 버전입니다 (v1.x / v2.0 보고서와 역방향 호환).
+const SchemaVersion = "2.1"
 
 // AuditModule은 향후 OS 보안 컴플라이언스(KISA/CIS 등) 점검 모듈을 플러그인으로 결합하기 위한 확장 인터페이스입니다.
 type AuditModule interface {
@@ -53,6 +53,7 @@ type ReportMetadata struct {
 	OSSNumbers     []string              `json:"oss_numbers,omitempty"`
 	DurationMS     int64                 `json:"duration_ms"`
 	OfflineDB      *offlinedb.StatusMeta `json:"offline_db,omitempty"`
+	Agent          *sysenv.AgentIdentity `json:"agent,omitempty"`
 }
 
 // ReportSummary는 판정 상태별 및 심각도별 집계 통계입니다.

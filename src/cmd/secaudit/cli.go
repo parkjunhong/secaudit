@@ -19,10 +19,11 @@ import (
 	"strings"
 
 	"github.com/parkjunhong/secaudit/src/internal/config"
+	"github.com/parkjunhong/secaudit/src/internal/schedule"
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.28.2"
+const FileVersion = "2026.12.28.4"
 
 // 빌드 시 -ldflags로 주입되는 버전 메타데이터입니다.
 var (
@@ -88,6 +89,26 @@ type CLIOptions struct {
 	NotifyWebhook   string
 	BridgePort      *int
 	BridgeSocket    string
+	Daily           bool
+	TargetID        string
+	PushURL         string
+	PushKey         string
+	PushKeyFile     string
+	PushCACert      string
+	Tags            []string
+	OutboxDir       string
+	AgentConfigPath string
+	FlushOutbox     bool
+	Ping            bool
+	Heartbeat       bool
+	SetupSchedule   bool
+	ScheduleStatus  bool
+	RemoveSchedule  bool
+	ScheduleAt      string
+	RandomDelay     *int
+	Scheduler       string
+	UserSchedule    bool
+	SkipPing        bool
 	Verbose         bool
 	Version         bool
 	Help            bool
@@ -116,6 +137,13 @@ func (o *CLIOptions) HasHeadlessQuery() bool {
 		o.ScanPath != "" ||
 		o.CheckContainers ||
 		o.InventoryPath != "" ||
+		o.Daily ||
+		o.FlushOutbox ||
+		o.Ping ||
+		o.Heartbeat ||
+		o.SetupSchedule ||
+		o.ScheduleStatus ||
+		o.RemoveSchedule ||
 		hasComplianceProfileCLI(o.Profiles)
 }
 
@@ -498,6 +526,128 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 				return nil, err
 			}
 			opts.BridgeSocket = strings.TrimSpace(v)
+		case "--daily":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.Daily = true
+		case "--target-id":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.TargetID = strings.TrimSpace(v)
+		case "--push-url":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.PushURL = strings.TrimSpace(v)
+		case "--push-key":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.PushKey = strings.TrimSpace(v)
+		case "--push-key-file":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.PushKeyFile = strings.TrimSpace(v)
+		case "--push-ca-cert":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.PushCACert = strings.TrimSpace(v)
+		case "--tags":
+			vals, err := nextMulti()
+			if err != nil {
+				return nil, err
+			}
+			opts.Tags = append(opts.Tags, SplitTokens(vals, false)...)
+		case "--outbox-dir":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.OutboxDir = strings.TrimSpace(v)
+		case "--agent-config":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.AgentConfigPath = strings.TrimSpace(v)
+		case "--flush-outbox":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.FlushOutbox = true
+		case "--ping":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.Ping = true
+		case "--heartbeat":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.Heartbeat = true
+		case "--setup-schedule":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.SetupSchedule = true
+		case "--schedule-status":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.ScheduleStatus = true
+		case "--remove-schedule":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.RemoveSchedule = true
+		case "--at":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			if _, _, tErr := schedule.ParseTimeHHMM(v); tErr != nil {
+				return nil, fmt.Errorf("--at 옵션 값이 올바르지 않습니다 (%v): %w", tErr, ErrInvalidOptionValue)
+			}
+			opts.ScheduleAt = strings.TrimSpace(v)
+		case "--random-delay":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			n, convErr := strconv.Atoi(v)
+			if convErr != nil || n < 0 || n > config.MaxRandomDelayMin {
+				return nil, fmt.Errorf("--random-delay 값은 0 ~ %d 사이 정수(분)여야 합니다: %w", config.MaxRandomDelayMin, ErrInvalidOptionValue)
+			}
+			opts.RandomDelay = &n
+		case "--scheduler":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			b, bErr := schedule.ParseBackend(v)
+			if bErr != nil {
+				return nil, fmt.Errorf("--scheduler 옵션 값이 올바르지 않습니다 (%s): %w", v, ErrInvalidOptionValue)
+			}
+			opts.Scheduler = string(b)
+		case "--user-schedule":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.UserSchedule = true
+		case "--skip-ping":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.SkipPing = true
 		default:
 			return nil, fmt.Errorf("%w: %s", ErrInvalidOption, arg)
 		}
@@ -584,6 +734,26 @@ func WriteHelp(w io.Writer) {
   --history-dir <경로>         로컬 감사 이력 저장 디렉토리 지정.
   --bridge-port <포트>         원격 공용 ssh-clip-bridge 루프백 포트 (기본값: 24891, 0: 비활성).
   --bridge-socket <경로>       원격 공용 ssh-clip-bridge Unix 도메인 소켓 경로 (지정 시 TCP보다 우선).
+  --daily                      1일 1회 전체 모듈 통합 보안 감사 실행 및 설정된 rec-api로 Outbox 전송.
+  --target-id <ID>             중앙 플랫폼 연동 대상 ID (tgt_...).
+  --push-url <URL>             rec-api 보고서 수신 엔드포인트 URL (예: https://.../api/v1/ingest/reports).
+  --push-key <KEY>             rec-api 인증용 연동 KEY (환경변수 SECAUDIT_PUSH_KEY 우선 권장).
+  --push-key-file <경로>       연동 KEY가 저장된 0600 파일 경로.
+  --push-ca-cert <경로>        사설 CA 인증서 PEM 파일 경로 (HTTPS 검증용).
+  --tags <태그...>             에이전트 메타데이터 태그 지정 (공백·콤마 구분, 예: prod,web).
+  --outbox-dir <경로>          로컬 Outbox 스풀 디렉토리 경로 지정.
+  --agent-config <경로>        에이전트 연동 설정 파일(agent.json) 경로 지정.
+  --flush-outbox               로컬 Outbox 스풀에 대기 중인 미전송 보고서를 rec-api로 일괄 재전송.
+  --ping                       rec-api 연결성 및 Target ID / Agent Key 유효성 사전 테스트.
+  --heartbeat                  에이전트 생존·스풀 대기 상태 경량 Heartbeat 보고.
+  --setup-schedule             OS 스케줄러(systemd timer / cron / launchd)에 일일 자동 점검 등록.
+  --schedule-status            등록된 일일 스케줄, 다음 실행 시각, 연동 대상 및 Outbox 상태 조회.
+  --remove-schedule            등록된 OS 스케줄러 작업 제거.
+  --at <HH:MM>                 일일 자동 점검 실행 시각 (24시간 형식, 기본값: 03:00).
+  --random-delay <분>          다수 서버 동시 요청 분산용 최대 랜덤 지연(분, 기본값: 15, 0~180).
+  --scheduler <백엔드>         스케줄러 백엔드 선택: auto | systemd | cron | launchd (기본값: auto).
+  --user-schedule              root 권한 없이 현재 사용자 스코프로 스케줄 등록·조회·제거.
+  --skip-ping                  --setup-schedule 등록 직후 rec-api 사전 Ping 테스트 생략.
   --verbose                    상세 디버그 정보를 표준 에러(stderr)로 출력합니다.
   --version                    버전 정보 출력 후 종료합니다.
   --help                       이 도움말을 출력하고 종료합니다.

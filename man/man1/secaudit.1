@@ -134,6 +134,66 @@ Agentless SSH Fleet 인벤토리(YAML/JSON) 기반 다중 호스트 일괄 감�
 .BI \-\-bridge-socket " <경로>"
 원격 공용 ssh-clip-bridge Unix 도메인 소켓 경로를 지정합니다 (지정 시 TCP보다 우선).
 .TP
+.B \-\-daily
+1일 1회 전체 모듈 통합 보안 감사를 실행하고 로컬 이력 저장 및 설정된 \fBrec-api\fR로 Outbox 스풀 기반 gzip 전송을 수행합니다.
+.TP
+.BI \-\-target-id " <ID>"
+중앙 플랫폼에서 발급된 연동 대상 ID(\fItgt_...\fR)를 지정합니다.
+.TP
+.BI \-\-push-url " <URL>"
+\fBrec-api\fR 보고서 수신 엔드포인트 URL(\fIhttps://.../api/v1/ingest/reports\fR)을 지정합니다.
+.TP
+.BI \-\-push-key " <KEY>"
+\fBrec-api\fR 인증용 연동 KEY를 지정합니다 (프로세스 목록 노출 방지를 위해 \fB--push-key-file\fR 또는 \fBSECAUDIT_PUSH_KEY\fR 환경변수 권장).
+.TP
+.BI \-\-push-key-file " <경로>"
+연동 KEY가 저장된 0600 권한 파일 경로를 지정합니다.
+.TP
+.BI \-\-push-ca-cert " <경로>"
+사설 CA 인증서 PEM 파일 경로를 지정합니다 (HTTPS 검증용).
+.TP
+.BI \-\-tags " <태그...>"
+에이전트 식별 메타데이터 태그를 지정합니다 (공백·콤마 구분).
+.TP
+.BI \-\-outbox-dir " <경로>"
+로컬 Outbox 스풀 디렉토리 경로를 지정합니다.
+.TP
+.BI \-\-agent-config " <경로>"
+에이전트 연동 설정 파일(\fIagent.json\fR) 경로를 지정합니다.
+.TP
+.B \-\-flush-outbox
+로컬 Outbox 스풀에 대기 중인 미전송 보고서를 \fBrec-api\fR로 일괄 재전송합니다.
+.TP
+.B \-\-ping
+\fBrec-api\fR 연결성 및 Target ID / Agent Key 유효성을 사전 테스트합니다.
+.TP
+.B \-\-heartbeat
+에이전트 생존 및 Outbox 대기 상태를 경량 Heartbeat로 보고합니다.
+.TP
+.B \-\-setup-schedule
+OS 스케줄러(\fBsystemd\fR timer / \fBcron\fR / \fBlaunchd\fR)에 일일 자동 점검을 등록하고 연동 설정을 저장합니다.
+.TP
+.B \-\-schedule-status
+등록된 일일 스케줄, 다음 실행 시각, 연동 대상 및 Outbox 대기 건수를 출력합니다 (\fB--format json\fR 지원).
+.TP
+.B \-\-remove-schedule
+등록된 OS 스케줄러 작업을 비활성화하고 제거합니다.
+.TP
+.BI \-\-at " <HH:MM>"
+일일 자동 점검 실행 시각을 24시간 형식으로 지정합니다 (기본값: 03:00).
+.TP
+.BI \-\-random-delay " <분>"
+다수 서버 동시 전송 부하 분산용 최대 랜덤 지연(분)을 지정합니다 (0~180, 기본값: 15).
+.TP
+.BI \-\-scheduler " <auto|systemd|cron|launchd>"
+사용할 OS 스케줄러 백엔드를 지정합니다 (기본값: auto).
+.TP
+.B \-\-user-schedule
+root 권한 없이 현재 사용자 스코프로 스케줄을 등록·조회·제거합니다.
+.TP
+.B \-\-skip-ping
+\fB--setup-schedule\fR 등록 직후 \fBrec-api\fR 사전 Ping 테스트를 건너뜁니다.
+.TP
 .B \-\-verbose
 상세 디버그 로그를 표준 에러로 출력합니다.
 .TP
@@ -162,6 +222,15 @@ Agentless SSH Fleet 인벤토리(YAML/JSON) 기반 다중 호스트 일괄 감�
 .TP
 .I ~/.local/share/secaudit/export/
 [5] Export 기본 보고서 저장 디렉토리.
+.TP
+.I /etc/secaudit/agent.json \fR및\fI ~/.config/secaudit/agent.json
+중앙 플랫폼 연동 및 일일 스케줄 설정 파일 (평문 키 미포함).
+.TP
+.I /etc/secaudit/agent.key \fR및\fI ~/.config/secaudit/agent.key
+연동 KEY 원문 분리 저장 파일 (항상 \fB0600\fR 권한).
+.TP
+.I /var/spool/secaudit/outbox/ \fR및\fI ~/.local/share/secaudit/outbox/
+\fBrec-api\fR 전송 실패 시 보고서를 원자적으로 보관하는 로컬 Outbox 스풀 디렉토리.
 .SH SEE ALSO
 .BR secaudit.conf (5)
 .SH AUTHOR

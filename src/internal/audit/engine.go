@@ -35,23 +35,27 @@ import (
 
 // Request는 1회 보안 감사 실행 입력 명세입니다.
 type Request struct {
-	TargetPackages  []string
-	OSSNumbers      []string
-	ScanAll         bool
-	Online          bool
-	Verbose         bool
-	MaxWorkers      int
-	CheckRestart    bool
-	DBPath          string
-	DBStaleDays     int
-	PolicyPath      string
-	Profiles        []string
-	FIMCheck        bool
-	FIMBaselinePath string
-	CertDirs        []string
-	SecretDirs      []string
-	ScanPath        string
-	CheckContainers bool
+	TargetPackages   []string
+	OSSNumbers       []string
+	ScanAll          bool
+	Online           bool
+	Verbose          bool
+	MaxWorkers       int
+	CheckRestart     bool
+	DBPath           string
+	DBStaleDays      int
+	PolicyPath       string
+	Profiles         []string
+	FIMCheck         bool
+	FIMBaselinePath  string
+	CertDirs         []string
+	SecretDirs       []string
+	ScanPath         string
+	CheckContainers  bool
+	ScanTypeOverride string
+	TargetID         string
+	ScheduleMode     string
+	Tags             []string
 }
 
 // ProgressEvent는 Headless CLI 스피너 또는 TUI 실시간 스캔 패널에 전달되는 진행 이벤트입니다.
@@ -126,13 +130,26 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 		modeStr = "offline"
 	}
 	scanType := "targeted"
-	if req.ScanAll && len(req.OSSNumbers) > 0 {
+	if strings.TrimSpace(req.ScanTypeOverride) != "" {
+		scanType = strings.TrimSpace(req.ScanTypeOverride)
+	} else if req.ScanAll && len(req.OSSNumbers) > 0 {
 		scanType = "full+targeted"
 	} else if req.ScanAll {
 		scanType = "full-scan"
 	} else if len(req.TargetPackages) > 0 && len(req.OSSNumbers) == 0 {
 		scanType = "package-only"
 	}
+
+	schedMode := strings.TrimSpace(req.ScheduleMode)
+	if schedMode == "" {
+		schedMode = "manual"
+	}
+	agentID := sysenv.CollectAgentIdentity(ctx, e.Runner, osInfo, sysenv.IdentityOptions{
+		TargetID:     req.TargetID,
+		ToolVersion:  e.ToolVersion,
+		ScheduleMode: schedMode,
+		Tags:         req.Tags,
+	})
 
 	report := &AuditReport{
 		Metadata: ReportMetadata{
@@ -146,6 +163,7 @@ func (e *Engine) Run(ctx context.Context, req Request, onProgress ProgressFunc) 
 			ScanType:       scanType,
 			TargetPackages: append([]string{}, req.TargetPackages...),
 			OSSNumbers:     append([]string{}, req.OSSNumbers...),
+			Agent:          agentID,
 		},
 		Findings: []Finding{},
 	}
