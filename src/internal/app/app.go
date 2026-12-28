@@ -34,7 +34,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.28.1"
+const FileVersion = "2026.12.28.2"
 
 const (
 	issuesURL            = "https://github.com/parkjunhong/secaudit/issues"
@@ -93,6 +93,12 @@ type App struct {
 	blinkTicks           int
 	draggingSplit        bool
 	dragGrabDX           int // 드래그 시작 시 마우스와 경계선 사이의 열 오프셋 (-1..1)
+	selectingPanel       bool
+	selectMoved          bool
+	selectClickX         int
+	selectClickY         int
+	prevToast            string
+	prevToastErr         bool
 	lastSplitClickAt     time.Time
 	splitClickReleased   bool
 	tabRatios            map[ui.TabID]float64 // 탭별 좌측 패널 폭 비율
@@ -650,13 +656,31 @@ func (a *App) handleMouse(ctx context.Context, ev *tcell.EventMouse) bool {
 	mx, my := ev.Position()
 	btn := ev.Buttons()
 	wasDragging := a.draggingSplit
+	wasSelecting := a.selectingPanel
+	var prevEndX, prevEndY int
+	if a.state.PanelSelection != nil {
+		prevEndX, prevEndY = a.state.PanelSelection.EndX, a.state.PanelSelection.EndY
+	}
+	prevMenuSel := -1
+	if a.state.Modal == ui.ModalSelection && a.state.SelectionMenu != nil {
+		prevMenuSel = a.state.SelectionMenu.Selected
+	}
 	ratioBefore := a.state.SplitRatio
 
 	a.handleMouseButtons(ctx, ev)
 	hoverChanged := a.updateHover(mx, my)
 
-	if btn == tcell.ButtonNone && !wasDragging {
+	if btn == tcell.ButtonNone && !wasDragging && !wasSelecting {
+		if a.state.Modal == ui.ModalSelection && a.state.SelectionMenu != nil && a.state.SelectionMenu.Selected != prevMenuSel {
+			return true
+		}
 		return hoverChanged
+	}
+	if wasSelecting && a.selectingPanel && btn&tcell.Button1 != 0 && a.state.PanelSelection != nil {
+		if a.state.PanelSelection.EndX == prevEndX && a.state.PanelSelection.EndY == prevEndY {
+			return hoverChanged
+		}
+		return true
 	}
 	if wasDragging && a.draggingSplit && btn&tcell.Button1 != 0 && a.state.SplitRatio == ratioBefore {
 		return hoverChanged
@@ -676,7 +700,7 @@ func (a *App) splitBorderHit(mx, my int) bool {
 // 모달이 열려 있거나 드래그 중에는 호버를 표시하지 않습니다.
 func (a *App) updateHover(mx, my int) bool {
 	hoverSplit, hoverTab := false, 0
-	if a.state.Modal == ui.ModalNone && !a.draggingSplit {
+	if a.state.Modal == ui.ModalNone && !a.draggingSplit && !a.selectingPanel {
 		hoverSplit = a.splitBorderHit(mx, my)
 		for _, tr := range a.hitMap.Tabs {
 			if tr.Rect.Contains(mx, my) {
@@ -701,11 +725,31 @@ func (a *App) handleMouseButtons(ctx context.Context, ev *tcell.EventMouse) {
 		a.splitClickReleased = true
 	}
 
+	if a.state.Modal == ui.ModalSelection {
+		a.handleSelectionMenuMouse(ev)
+		return
+	}
 	if a.state.Modal == ui.ModalFileBrowser {
 		a.handleFileBrowserMouse(ev, scrollLines)
 		return
 	}
 	if a.state.Modal != ui.ModalNone {
+		return
+	}
+
+	// 패널 내부 영역 한정 Ctrl+좌클릭 텍스트 선택 드래그 진행 / 종료 처리
+	if a.selectingPanel {
+		if btn&tcell.Button1 != 0 && a.state.PanelSelection != nil {
+			sel := a.state.PanelSelection
+			cx, cy := clampPointToRect(sel.InnerRect, mx, my)
+			sel.EndX = cx
+			sel.EndY = cy
+			if mx != a.selectClickX || my != a.selectClickY {
+				a.selectMoved = true
+			}
+			return
+		}
+		a.finishPanelSelection(mx, my)
 		return
 	}
 
@@ -744,6 +788,27 @@ func (a *App) handleMouseButtons(ctx context.Context, ev *tcell.EventMouse) {
 	}
 	if btn&tcell.Button1 == 0 {
 		return
+	}
+
+	// Ctrl+좌클릭: 분리된 패널 내부 영역 한정 텍스트 선택 드래그 시작
+	if (ev.Modifiers()&tcell.ModCtrl) != 0 && !a.draggingSplit {
+		if inner, label, ok := a.findSelectablePanel(mx, my); ok {
+			a.selectingPanel = true
+			a.selectMoved = false
+			a.selectClickX, a.selectClickY = mx, my
+			a.state.HoverSplit = false
+			a.state.PanelSelection = &ui.PanelSelectionOverlay{
+				InnerRect:  inner,
+				PanelLabel: label,
+				StartX:     mx,
+				StartY:     my,
+				EndX:       mx,
+				EndY:       my,
+			}
+			a.prevToast, a.prevToastErr = a.state.Toast, a.state.ToastIsError
+			a.setToast(fmt.Sprintf("[텍스트 선택] %s 영역 드래그 중 — 놓으면 선택 메뉴", label), false)
+			return
+		}
 	}
 
 	// 경계선 클릭 시 드래그 시작, 더블클릭 시 기본 비율 복원 ([1] Findings, [2] Packages, [4] History & Diff)
@@ -1259,8 +1324,191 @@ func (a *App) handleModalKey(ev *tcell.EventKey) bool {
 			}
 		}
 		return false
+
+	case ui.ModalSelection:
+		a.handleSelectionMenuKey(ev)
+		return false
 	}
 	return false
+}
+
+func (a *App) findSelectablePanel(mx, my int) (ui.PanelRect, string, bool) {
+	hm := a.hitMap
+	check := func(outer ui.PanelRect, label string) (ui.PanelRect, string, bool) {
+		inner := ui.PanelContentInnerRect(outer)
+		if inner.Contains(mx, my) {
+			return inner, label, true
+		}
+		return ui.PanelRect{}, "", false
+	}
+	switch a.state.ActiveTab {
+	case ui.TabFindings:
+		if inner, label, ok := check(hm.LeftPane, "취약점 목록"); ok {
+			return inner, label, true
+		}
+		if inner, label, ok := check(hm.RightPane, "상세 분석"); ok {
+			return inner, label, true
+		}
+	case ui.TabPackages:
+		if inner, label, ok := check(hm.LeftPane, "패키지 목록"); ok {
+			return inner, label, true
+		}
+		if inner, label, ok := check(hm.RightPane, "체인지로그"); ok {
+			return inner, label, true
+		}
+	case ui.TabHistory:
+		if inner, label, ok := check(hm.LeftPane, "감사 이력"); ok {
+			return inner, label, true
+		}
+		if inner, label, ok := check(hm.RightPane, "Diff 비교"); ok {
+			return inner, label, true
+		}
+	case ui.TabCompliance:
+		if inner, label, ok := check(hm.CompliancePane, "컴플라이언스"); ok {
+			return inner, label, true
+		}
+	}
+	return ui.PanelRect{}, "", false
+}
+
+func (a *App) finishPanelSelection(releaseX, releaseY int) {
+	sel := a.state.PanelSelection
+	moved := a.selectMoved
+	a.selectingPanel = false
+	a.selectMoved = false
+	if !moved || sel == nil {
+		a.state.PanelSelection = nil
+		a.state.Toast, a.state.ToastIsError = a.prevToast, a.prevToastErr
+		return
+	}
+	txt := ui.ExtractScreenSelection(a.screen, sel.InnerRect, sel.StartX, sel.StartY, sel.EndX, sel.EndY)
+	if strings.TrimSpace(txt) == "" {
+		a.state.PanelSelection = nil
+		a.setToast("선택된 텍스트가 비어 있습니다.", true)
+		return
+	}
+	a.state.SelectionMenu = &ui.SelectionMenuState{
+		Summary:  ui.SelectionSummary(txt),
+		Text:     txt,
+		Label:    sel.PanelLabel,
+		AnchorX:  releaseX,
+		AnchorY:  releaseY,
+		Selected: 0,
+	}
+	a.state.Modal = ui.ModalSelection
+	a.state.Toast, a.state.ToastIsError = a.prevToast, a.prevToastErr
+}
+
+func (a *App) handleSelectionMenuKey(ev *tcell.EventKey) {
+	menu := a.state.SelectionMenu
+	if menu == nil {
+		a.closeSelectionMenu()
+		return
+	}
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.closeSelectionMenu()
+	case tcell.KeyUp, tcell.KeyDown, tcell.KeyTab:
+		menu.Selected = (menu.Selected + 1) % 2
+	case tcell.KeyEnter:
+		if menu.Selected == 0 {
+			a.confirmSelectionCopy()
+		} else {
+			a.closeSelectionMenu()
+		}
+	case tcell.KeyRune:
+		for _, r := range input.NormalizeShortcutRunes(ev.Rune()) {
+			switch r {
+			case ' ':
+				if menu.Selected == 0 {
+					a.confirmSelectionCopy()
+				} else {
+					a.closeSelectionMenu()
+				}
+				return
+			case 'y', 'Y', 'c', 'C':
+				a.confirmSelectionCopy()
+				return
+			case 'j', 'J', 'k', 'K':
+				menu.Selected = (menu.Selected + 1) % 2
+				return
+			case 'q', 'Q':
+				a.closeSelectionMenu()
+				return
+			}
+		}
+	}
+}
+
+func (a *App) handleSelectionMenuMouse(ev *tcell.EventMouse) {
+	menu := a.state.SelectionMenu
+	if menu == nil {
+		a.closeSelectionMenu()
+		return
+	}
+	mx, my := ev.Position()
+	btn := ev.Buttons()
+	if btn&tcell.WheelUp != 0 || btn&tcell.WheelDown != 0 {
+		menu.Selected = (menu.Selected + 1) % 2
+		return
+	}
+	if btn == tcell.ButtonNone {
+		for _, row := range a.hitMap.SelectionMenuRows {
+			if row.Rect.Contains(mx, my) {
+				menu.Selected = row.ID
+				break
+			}
+		}
+		return
+	}
+	if btn&tcell.Button1 == 0 {
+		return
+	}
+	for _, row := range a.hitMap.SelectionMenuRows {
+		if row.Rect.Contains(mx, my) {
+			if row.ID == 0 {
+				a.confirmSelectionCopy()
+			} else {
+				a.closeSelectionMenu()
+			}
+			return
+		}
+	}
+	if !a.hitMap.SelectionMenuRect.Contains(mx, my) {
+		a.closeSelectionMenu()
+	}
+}
+
+func (a *App) confirmSelectionCopy() {
+	menu := a.state.SelectionMenu
+	a.closeSelectionMenu()
+	if menu == nil || strings.TrimSpace(menu.Text) == "" {
+		return
+	}
+	a.copyText(menu.Label, menu.Text)
+}
+
+func (a *App) closeSelectionMenu() {
+	a.state.Modal = ui.ModalNone
+	a.state.PanelSelection = nil
+	a.state.SelectionMenu = nil
+}
+
+func clampPointToRect(r ui.PanelRect, x, y int) (int, int) {
+	if r.W <= 0 || r.H <= 0 {
+		return x, y
+	}
+	if x < r.X {
+		x = r.X
+	} else if x >= r.X+r.W {
+		x = r.X + r.W - 1
+	}
+	if y < r.Y {
+		y = r.Y
+	} else if y >= r.Y+r.H {
+		y = r.Y + r.H - 1
+	}
+	return x, y
 }
 
 func (a *App) closeCopyModal() {
