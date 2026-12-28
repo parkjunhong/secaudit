@@ -65,6 +65,23 @@ TUI에서 감사 완료 시 자동으로 이력에 저장할지 여부 (기본�
 .TP
 .B clipboard_bridge_socket
 원격 공용 ssh-clip-bridge Unix 도메인 소켓 경로 (지정 시 TCP보다 우선 시도).
+.SH AGENT CONFIGURATION (agent.json)
+중앙 플랫폼(\fBrec-api\fR) 연동 및 일일 자동 점검(\fB--daily\fR) 메타데이터는 시스템 스코프에서
+\fI/etc/secaudit/agent.json\fR (권한 \fB0644\fR), 사용자 스코프에서
+\fI~/.config/secaudit/agent.json\fR (권한 \fB0600\fR)에 저장됩니다.
+평문 연동 KEY는 JSON에 저장되지 않으며 \fIagent.key\fR (항상 \fB0600\fR 권한)에 분리 보관됩니다.
+.TP
+.B target_id / push_url / key_file / key_prefix
+중앙 플랫폼 대상 ID, \fBrec-api\fR 수신 URL, 0600 키 파일 경로 및 마스킹 표시용 접두어.
+.TP
+.B schedule_at / random_delay_min / scheduler
+일일 실행 시각(\fBHH:MM\fR, 기본값 \fB03:00\fR), 최대 랜덤 지연(분, 기본값 \fB15\fR), 스케줄러 백엔드(\fBauto\fR|\fBsystemd\fR|\fBcron\fR|\fBlaunchd\fR).
+.TP
+.B outbox_dir / outbox_retention_days / outbox_max_items
+로컬 Outbox 스풀 디렉토리, 보존 일수(기본값 \fB30\fR) 및 최대 대기 파일 수(기본값 \fB60\fR).
+.TP
+.B ca_cert_path / tags / cert_dirs / secret_dirs
+사설 CA PEM 경로, 에이전트 메타 태그 목록, \fB--daily\fR 시 인증서/시크릿 점검 디렉토리 목록.
 .SH EXAMPLE
 .EX
 {

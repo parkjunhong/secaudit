@@ -4,8 +4,20 @@
 # @license : Apache License 2.0
 # @since : 2026-12-17
 # @version : dev
-# readonly SCRIPT_FILE_VERSION="2026.12.28.2"
+# readonly SCRIPT_FILE_VERSION="2026.12.28.3"
 # @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher, Arch Linux, Alpine Linux
+# =======================================
+
+# =======================================
+# Bash Completion Parameter Description
+#
+# - $1: Name of the command being completed.
+# - $2: Word being completed.
+# - $3: Word preceding the word being completed.
+# - COMP_WORDS: Array containing all words on the current command line.
+# - COMP_CWORD: Index of $COMP_WORDS containing the current cursor position.
+# - COMP_LINE: Current command line.
+# - COMPREPLY: Array variable into which Bash stores possible completions.
 # =======================================
 
 _secaudit_installed_packages() {
@@ -23,14 +35,15 @@ _secaudit_installed_packages() {
 }
 
 _secaudit_completion() {
-  local cur prev opts formats fail_levels
+  local cur prev opts formats fail_levels schedulers
   COMPREPLY=()
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-  opts="--scan --package --oss-number --show-changelog --tui --view --diff --history --format --output --save --fail-on --offline --check-restart --db-sync --db-export --db-import --db-path --policy --keygen --sign --verify-report --pubkey --bundle-evidence --aggregate --profile --fim-init --fim-check --cert-dirs --secret-dirs --scan-path --check-containers --inventory --notify-webhook --workers --config --history-dir --bridge-port --bridge-socket --verbose --version --help"
+  opts="--scan --package --oss-number --show-changelog --tui --view --diff --history --format --output --save --fail-on --offline --check-restart --db-sync --db-export --db-import --db-path --policy --keygen --sign --verify-report --pubkey --bundle-evidence --aggregate --profile --fim-init --fim-check --cert-dirs --secret-dirs --scan-path --check-containers --inventory --notify-webhook --workers --config --history-dir --bridge-port --bridge-socket --daily --target-id --push-url --push-key --push-key-file --push-ca-cert --tags --outbox-dir --agent-config --flush-outbox --ping --heartbeat --setup-schedule --schedule-status --remove-schedule --at --random-delay --scheduler --user-schedule --skip-ping --verbose --version --help"
   formats="txt json html md csv sarif cyclonedx spdx prom"
   fail_levels="critical high medium low any"
+  schedulers="auto systemd cron launchd"
 
   case "${prev}" in
     --format)
@@ -41,15 +54,23 @@ _secaudit_completion() {
       COMPREPLY=( $(compgen -W "${fail_levels}" -- "${cur}") )
       return 0
       ;;
-    --profile)
-      COMPREPLY=( $(compgen -W "patch kisa cis all patch,kisa patch,cis" -- "${cur}") )
+    --scheduler)
+      COMPREPLY=( $(compgen -W "${schedulers}" -- "${cur}") )
       return 0
       ;;
-    --output|--view|--diff|--config|--db-export|--db-import|--policy|--keygen|--sign|--verify-report|--pubkey|--bundle-evidence|--inventory|--bridge-socket)
+    --at)
+      COMPREPLY=( $(compgen -W "00:00 01:00 02:00 03:00 04:00 05:00" -- "${cur}") )
+      return 0
+      ;;
+    --profile)
+      COMPREPLY=( $(compgen -W "patch kisa cis container all patch,kisa patch,cis" -- "${cur}") )
+      return 0
+      ;;
+    --output|--view|--diff|--config|--db-export|--db-import|--policy|--keygen|--sign|--verify-report|--pubkey|--bundle-evidence|--inventory|--bridge-socket|--push-key-file|--push-ca-cert|--agent-config)
       COMPREPLY=( $(compgen -f -- "${cur}") )
       return 0
       ;;
-    --history-dir|--db-path|--aggregate|--fim-init|--cert-dirs|--secret-dirs|--scan-path)
+    --history-dir|--db-path|--aggregate|--fim-init|--cert-dirs|--secret-dirs|--scan-path|--outbox-dir)
       COMPREPLY=( $(compgen -d -- "${cur}") )
       return 0
       ;;

@@ -14,7 +14,7 @@ package input
 import "github.com/gdamore/tcell/v2"
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.18.2"
+const FileVersion = "2026.12.28.1"
 
 // Action은 TUI 이벤트 루프가 처리할 논리적 사용자 명령입니다.
 type Action int
@@ -56,6 +56,7 @@ const (
 	ActionDiffBaseline
 	ActionDiffCompare
 	ActionSettings
+	ActionSchedule
 	ActionHelp
 	ActionToggleMode
 	ActionDelete
@@ -353,6 +354,8 @@ func TranslateKeys(ev *tcell.EventKey) []KeyEventResult {
 		return []KeyEventResult{{Action: ActionHelp}}
 	case tcell.KeyF3:
 		return []KeyEventResult{{Action: ActionSettings}}
+	case tcell.KeyF4:
+		return []KeyEventResult{{Action: ActionSchedule}}
 	case tcell.KeyF5:
 		return []KeyEventResult{{Action: ActionRescan}}
 	case tcell.KeyRune:
