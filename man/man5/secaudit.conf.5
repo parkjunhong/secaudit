@@ -1,4 +1,4 @@
-.TH SECAUDIT.CONF 5 "2026-12-28" "secaudit dev" "File Formats"
+.TH SECAUDIT.CONF 5 "2026-12-29" "secaudit dev" "File Formats"
 .SH NAME
 secaudit.conf \- secaudit 전역 설정 파일(config.json) 형식
 .SH DESCRIPTION
@@ -74,8 +74,8 @@ TUI에서 감사 완료 시 자동으로 이력에 저장할지 여부 (기본�
 .B target_id / push_url / key_file / key_prefix
 중앙 플랫폼 대상 ID, \fBrec-api\fR 수신 URL, 0600 키 파일 경로 및 마스킹 표시용 접두어.
 .TP
-.B schedule_at / random_delay_min / scheduler
-일일 실행 시각(\fBHH:MM\fR, 기본값 \fB03:00\fR), 최대 랜덤 지연(분, 기본값 \fB15\fR), 스케줄러 백엔드(\fBauto\fR|\fBsystemd\fR|\fBcron\fR|\fBlaunchd\fR).
+.B schedule_interval / schedule_at / random_delay_min / scheduler
+자동 실행 주기(\fB[1-9][0-9]*[m|h|d]\fR, 기본값 \fB1d\fR), 일일 실행 기준 시각(\fBHH:MM\fR, 기본값 \fB03:00\fR), 최대 랜덤 지연(분, 기본값 \fB15\fR), 스케줄러 백엔드(\fBauto\fR|\fBsystemd\fR|\fBcron\fR|\fBlaunchd\fR).
 .TP
 .B outbox_dir / outbox_retention_days / outbox_max_items
 로컬 Outbox 스풀 디렉토리, 보존 일수(기본값 \fB30\fR) 및 최대 대기 파일 수(기본값 \fB60\fR).

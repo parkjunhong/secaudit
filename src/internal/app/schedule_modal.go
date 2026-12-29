@@ -45,11 +45,16 @@ func (a *App) refreshScheduleSummary(ctx context.Context) {
 	}
 	a.state.OutboxPending = st.OutboxPending
 	if st.Installed && st.Active {
-		at := st.ScheduleAt
-		if at == "" {
-			at = config.DefaultScheduleAt
+		iv, ivErr := schedule.ParseInterval(st.ScheduleInterval)
+		if ivErr == nil && !iv.IsDaily() {
+			a.state.ScheduleBadgeText = "⏰ " + iv.Raw
+		} else {
+			at := st.ScheduleAt
+			if at == "" {
+				at = config.DefaultScheduleAt
+			}
+			a.state.ScheduleBadgeText = "⏰ " + at
 		}
-		a.state.ScheduleBadgeText = "⏰ " + at
 	} else if st.Installed {
 		a.state.ScheduleBadgeText = "⏰ 비활성"
 	} else {
@@ -90,32 +95,34 @@ func (a *App) openScheduleModal(ctx context.Context) {
 	}
 
 	a.state.ScheduleModal = &ui.ScheduleModalState{
-		Installed:        st.Installed,
-		Active:           st.Active,
-		Backend:          string(st.Backend),
-		Scope:            st.Scope,
-		NextRunAt:        st.NextRunAt,
-		LastRunAt:        st.LastRunAt,
-		LastResult:       st.LastResult,
-		MachineIDShort:   midShort,
-		AgentConfigPath:  st.AgentConfigPath,
-		OutboxPending:    st.OutboxPending,
-		OutboxAuthFailed: st.OutboxAuthFailed,
-		OutboxDeadLetter: st.OutboxDeadLetter,
-		Field:            0,
-		TargetID:         cfg.TargetID,
-		TargetIDCursor:   len([]rune(cfg.TargetID)),
-		PushURL:          cfg.PushURL,
-		PushURLCursor:    len([]rune(cfg.PushURL)),
-		PushKey:          "",
-		PushKeyCursor:    0,
-		KeyPrefix:        cfg.KeyPrefix,
-		ScheduleAt:       cfg.ScheduleAt,
-		ScheduleAtCursor: len([]rune(cfg.ScheduleAt)),
-		Tags:             tagsStr,
-		TagsCursor:       len([]rune(tagsStr)),
-		Scheduler:        sched,
-		UserScope:        userScope,
+		Installed:              st.Installed,
+		Active:                 st.Active,
+		Backend:                string(st.Backend),
+		Scope:                  st.Scope,
+		NextRunAt:              st.NextRunAt,
+		LastRunAt:              st.LastRunAt,
+		LastResult:             st.LastResult,
+		MachineIDShort:         midShort,
+		AgentConfigPath:        st.AgentConfigPath,
+		OutboxPending:          st.OutboxPending,
+		OutboxAuthFailed:       st.OutboxAuthFailed,
+		OutboxDeadLetter:       st.OutboxDeadLetter,
+		Field:                  0,
+		TargetID:               cfg.TargetID,
+		TargetIDCursor:         len([]rune(cfg.TargetID)),
+		PushURL:                cfg.PushURL,
+		PushURLCursor:          len([]rune(cfg.PushURL)),
+		PushKey:                "",
+		PushKeyCursor:          0,
+		KeyPrefix:              cfg.KeyPrefix,
+		ScheduleInterval:       cfg.ScheduleInterval,
+		ScheduleIntervalCursor: len([]rune(cfg.ScheduleInterval)),
+		ScheduleAt:             cfg.ScheduleAt,
+		ScheduleAtCursor:       len([]rune(cfg.ScheduleAt)),
+		Tags:                   tagsStr,
+		TagsCursor:             len([]rune(tagsStr)),
+		Scheduler:              sched,
+		UserScope:              userScope,
 	}
 	a.state.Modal = ui.ModalSchedule
 	a.state.CursorBlinkOn = true
@@ -129,8 +136,8 @@ func (a *App) handleScheduleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		return
 	}
 
-	// 텍스트 입력 필드(0~4) 편집 우선 처리
-	if sm.Field >= 0 && sm.Field <= 4 {
+	// 텍스트 입력 필드(0~5) 편집 우선 처리
+	if sm.Field >= 0 && sm.Field <= 5 {
 		var target *string
 		var cursor *int
 		switch sm.Field {
@@ -141,8 +148,10 @@ func (a *App) handleScheduleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		case 2:
 			target, cursor = &sm.PushKey, &sm.PushKeyCursor
 		case 3:
-			target, cursor = &sm.ScheduleAt, &sm.ScheduleAtCursor
+			target, cursor = &sm.ScheduleInterval, &sm.ScheduleIntervalCursor
 		case 4:
+			target, cursor = &sm.ScheduleAt, &sm.ScheduleAtCursor
+		case 5:
 			target, cursor = &sm.Tags, &sm.TagsCursor
 		}
 		if a.handleSingleLineEditKey(ev, target, cursor) {
@@ -163,30 +172,30 @@ func (a *App) handleScheduleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		a.state.CursorBlinkOn = true
 		a.blinkTicks = 0
 	case tcell.KeyLeft:
-		if sm.Field == 5 {
+		if sm.Field == 6 {
 			sm.Scheduler = cycleScheduler(sm.Scheduler, -1)
-		} else if sm.Field == 6 {
+		} else if sm.Field == 7 {
 			sm.UserScope = !sm.UserScope
-		} else if sm.Field >= 7 {
-			sm.Field = 7 + ((sm.Field - 7 + 3) % 4)
+		} else if sm.Field >= 8 {
+			sm.Field = 8 + ((sm.Field - 8 + 3) % 4)
 		}
 	case tcell.KeyRight:
-		if sm.Field == 5 {
+		if sm.Field == 6 {
 			sm.Scheduler = cycleScheduler(sm.Scheduler, 1)
-		} else if sm.Field == 6 {
+		} else if sm.Field == 7 {
 			sm.UserScope = !sm.UserScope
-		} else if sm.Field >= 7 {
-			sm.Field = 7 + ((sm.Field - 7 + 1) % 4)
+		} else if sm.Field >= 8 {
+			sm.Field = 8 + ((sm.Field - 8 + 1) % 4)
 		}
 	case tcell.KeyEnter:
 		a.activateScheduleModalField(ctx, sm.Field)
 	case tcell.KeyRune:
 		if ev.Rune() == ' ' || ev.Rune() == '\u3000' {
-			if sm.Field == 5 {
+			if sm.Field == 6 {
 				sm.Scheduler = cycleScheduler(sm.Scheduler, 1)
-			} else if sm.Field == 6 {
+			} else if sm.Field == 7 {
 				sm.UserScope = !sm.UserScope
-			} else if sm.Field >= 7 {
+			} else if sm.Field >= 8 {
 				a.activateScheduleModalField(ctx, sm.Field)
 			}
 		}
@@ -214,8 +223,10 @@ func (a *App) handleScheduleModalMouse(ctx context.Context, ev *tcell.EventMouse
 				masked := strings.Repeat("•", len([]rune(sm.PushKey)))
 				sm.PushKeyCursor = ui.CursorIndexFromClickX(masked, ti.ViewStartRune, relX)
 			case 3:
-				sm.ScheduleAtCursor = ui.CursorIndexFromClickX(sm.ScheduleAt, ti.ViewStartRune, relX)
+				sm.ScheduleIntervalCursor = ui.CursorIndexFromClickX(sm.ScheduleInterval, ti.ViewStartRune, relX)
 			case 4:
+				sm.ScheduleAtCursor = ui.CursorIndexFromClickX(sm.ScheduleAt, ti.ViewStartRune, relX)
+			case 5:
 				sm.TagsCursor = ui.CursorIndexFromClickX(sm.Tags, ti.ViewStartRune, relX)
 			}
 			return
@@ -225,9 +236,9 @@ func (a *App) handleScheduleModalMouse(ctx context.Context, ev *tcell.EventMouse
 		if btn.Rect.Contains(mx, my) {
 			sm.Field = btn.ID
 			switch btn.ID {
-			case 5:
-				sm.Scheduler = cycleScheduler(sm.Scheduler, 1)
 			case 6:
+				sm.Scheduler = cycleScheduler(sm.Scheduler, 1)
+			case 7:
 				sm.UserScope = !sm.UserScope
 			default:
 				a.activateScheduleModalField(ctx, btn.ID)
@@ -243,17 +254,17 @@ func (a *App) activateScheduleModalField(ctx context.Context, field int) {
 		return
 	}
 	switch field {
-	case 5:
-		sm.Scheduler = cycleScheduler(sm.Scheduler, 1)
 	case 6:
-		sm.UserScope = !sm.UserScope
+		sm.Scheduler = cycleScheduler(sm.Scheduler, 1)
 	case 7:
-		a.startSchedulePingAsync(ctx)
+		sm.UserScope = !sm.UserScope
 	case 8:
-		a.startScheduleFlushAsync(ctx)
+		a.startSchedulePingAsync(ctx)
 	case 9:
-		a.applyScheduleFromModal(ctx)
+		a.startScheduleFlushAsync(ctx)
 	case 10:
+		a.applyScheduleFromModal(ctx)
+	case 11:
 		a.removeScheduleFromModal(ctx)
 	default:
 		// 입력 필드에서 Enter 누르면 다음 항목으로 이동
@@ -268,6 +279,7 @@ func (a *App) resolveModalPushKey(sm *ui.ScheduleModalState) (string, config.Age
 	}
 	cfg.TargetID = strings.TrimSpace(sm.TargetID)
 	cfg.PushURL = strings.TrimSpace(sm.PushURL)
+	cfg.ScheduleInterval = strings.ToLower(strings.TrimSpace(sm.ScheduleInterval))
 	cfg.ScheduleAt = strings.TrimSpace(sm.ScheduleAt)
 	cfg.Scheduler = sm.Scheduler
 	cfg.Tags = splitModalTags(sm.Tags)
@@ -378,6 +390,13 @@ func (a *App) applyScheduleFromModal(ctx context.Context) {
 	if sm == nil {
 		return
 	}
+	iv, err := schedule.ParseInterval(sm.ScheduleInterval)
+	if err != nil {
+		sm.StatusMsg = err.Error()
+		sm.StatusIsErr = true
+		return
+	}
+	sm.ScheduleInterval = iv.Raw
 	if _, _, err := schedule.ParseTimeHHMM(sm.ScheduleAt); err != nil {
 		sm.StatusMsg = err.Error()
 		sm.StatusIsErr = true
@@ -407,6 +426,7 @@ func (a *App) applyScheduleFromModal(ctx context.Context) {
 			strings.TrimSpace(sm.TargetID),
 			strings.TrimSpace(sm.PushURL),
 			keyPlaceholder,
+			iv.Raw,
 			strings.TrimSpace(sm.ScheduleAt),
 			config.DefaultRandomDelayMin,
 			backend,
@@ -451,6 +471,7 @@ func (a *App) applyScheduleFromModal(ctx context.Context) {
 	st, sErr := a.scheduleMgr().Setup(ctx, schedule.Spec{
 		Backend:         backend,
 		UserScope:       sm.UserScope,
+		Interval:        cfg.ScheduleInterval,
 		At:              cfg.ScheduleAt,
 		RandomDelayMin:  cfg.RandomDelayMin,
 		AgentConfigPath: writePath,
@@ -468,7 +489,7 @@ func (a *App) applyScheduleFromModal(ctx context.Context) {
 	sm.Scope = st.Scope
 	sm.NextRunAt = st.NextRunAt
 	sm.AgentConfigPath = writePath
-	sm.StatusMsg = fmt.Sprintf("✓ 스케줄 등록 완료 (%s/%s, 매일 %s)", st.Backend, st.Scope, cfg.ScheduleAt)
+	sm.StatusMsg = fmt.Sprintf("✓ 스케줄 등록 완료 (%s/%s, 주기 %s)", st.Backend, st.Scope, cfg.ScheduleInterval)
 	sm.StatusIsErr = false
 	a.refreshScheduleSummary(ctx)
 	a.setToast(sm.StatusMsg, false)

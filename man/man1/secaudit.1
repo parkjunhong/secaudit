@@ -1,4 +1,4 @@
-.TH SECAUDIT 1 "2026-12-28" "secaudit dev" "User Commands"
+.TH SECAUDIT 1 "2026-12-29" "secaudit dev" "User Commands"
 .SH NAME
 secaudit \- OS 패키지·보안 권고(USN/DSA/RHSA 등) 패치 감사 및 Interactive TUI 보안 점검 도구
 .SH SYNOPSIS
@@ -178,6 +178,10 @@ OS 스케줄러(\fBsystemd\fR timer / \fBcron\fR / \fBlaunchd\fR)에 일일 자�
 .TP
 .B \-\-remove-schedule
 등록된 OS 스케줄러 작업을 비활성화하고 제거합니다.
+.TP
+.BI \-\-interval " <표현식>"
+자동 점검 실행 주기를 \fB[1-9][0-9]*[m|h|d]\fR 형식으로 지정합니다 (1m~365d, 기본값: 1d).
+\fB1d\fR / \fB24h\fR 또는 미지정 시 \fB--at\fR 시각 기준 일일 캘린더 스케줄로 동작합니다.
 .TP
 .BI \-\-at " <HH:MM>"
 일일 자동 점검 실행 시각을 24시간 형식으로 지정합니다 (기본값: 03:00).

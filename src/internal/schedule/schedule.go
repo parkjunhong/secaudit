@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -28,7 +29,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.28.2"
+const FileVersion = "2026.12.29.1"
 
 // Backend는 지원하는 OS 스케줄러 백엔드 종류입니다.
 type Backend string
@@ -45,13 +46,85 @@ const (
 var (
 	ErrRootRequired         = errors.New("시스템 스케줄 변경에는 root(sudo) 권한이 필요합니다 (--user-schedule로 사용자 스케줄 등록 가능)")
 	ErrInvalidTime          = errors.New("실행 시각은 24시간 HH:MM(00:00~23:59) 형식이어야 합니다")
+	ErrInvalidInterval      = errors.New("실행 주기는 [1-9][0-9]*[m|h|d] 형식(1m ~ 365d)이어야 합니다")
 	ErrUnsupportedScheduler = errors.New("현재 환경에서 지원하지 않거나 사용할 수 없는 스케줄러입니다")
 )
+
+const (
+	minIntervalMinutes = 1
+	maxIntervalMinutes = 365 * 24 * 60 // 525600분 (365일)
+)
+
+var intervalExprRe = regexp.MustCompile(`^([1-9][0-9]*)([mhd])$`)
+
+// Interval은 --interval 표현식([1-9][0-9]*[m|h|d])의 정규화된 파싱 결과입니다.
+type Interval struct {
+	Raw     string // 정규화된 원문 (예: "30m", "6h", "1d")
+	Value   int    // 양의 정수
+	Unit    string // "m" | "h" | "d"
+	Minutes int    // 총 분 (정수)
+	Seconds int    // 총 초 (launchd StartInterval용)
+}
+
+// IsDaily는 해당 주기가 1일 1회(1d 또는 24h = 1440분) 캘린더 스케줄 대상인지 반환합니다.
+func (iv Interval) IsDaily() bool {
+	return iv.Minutes == 1440
+}
+
+// ParseInterval은 [1-9][0-9]*[m|h|d] 형식의 실행 주기 문자열을 파싱하고 범위(1m~365d)를 검증합니다.
+// 빈 문자열이면 하위 호환 기본값("1d")을 반환합니다.
+func ParseInterval(raw string) (Interval, error) {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	if norm == "" {
+		return Interval{
+			Raw:     "1d",
+			Value:   1,
+			Unit:    "d",
+			Minutes: 1440,
+			Seconds: 86400,
+		}, nil
+	}
+	m := intervalExprRe.FindStringSubmatch(norm)
+	if len(m) != 3 {
+		return Interval{}, fmt.Errorf("%w: %s", ErrInvalidInterval, raw)
+	}
+	val, err := strconv.Atoi(m[1])
+	if err != nil || val <= 0 {
+		return Interval{}, fmt.Errorf("%w: %s", ErrInvalidInterval, raw)
+	}
+	unit := m[2]
+	var mult int
+	switch unit {
+	case "m":
+		mult = 1
+	case "h":
+		mult = 60
+	case "d":
+		mult = 1440
+	default:
+		return Interval{}, fmt.Errorf("%w: %s", ErrInvalidInterval, raw)
+	}
+	if val > maxIntervalMinutes/mult {
+		return Interval{}, fmt.Errorf("%w: %s (최대 365d 초과)", ErrInvalidInterval, raw)
+	}
+	mins := val * mult
+	if mins < minIntervalMinutes || mins > maxIntervalMinutes {
+		return Interval{}, fmt.Errorf("%w: %s", ErrInvalidInterval, raw)
+	}
+	return Interval{
+		Raw:     norm,
+		Value:   val,
+		Unit:    unit,
+		Minutes: mins,
+		Seconds: mins * 60,
+	}, nil
+}
 
 // Spec은 스케줄 등록 입력 명세입니다.
 type Spec struct {
 	Backend         Backend
 	UserScope       bool
+	Interval        string
 	At              string
 	RandomDelayMin  int
 	BinaryPath      string
@@ -66,6 +139,7 @@ type Status struct {
 	Active           bool     `json:"active"`
 	Backend          Backend  `json:"backend"`
 	Scope            string   `json:"scope"`
+	ScheduleInterval string   `json:"schedule_interval,omitempty"`
 	ScheduleAt       string   `json:"schedule_at,omitempty"`
 	RandomDelayMin   int      `json:"random_delay_min"`
 	NextRunAt        string   `json:"next_run_at,omitempty"`
@@ -198,6 +272,11 @@ func (m *Manager) Setup(ctx context.Context, spec Spec) (Status, error) {
 	if _, _, err := ParseTimeHHMM(spec.At); err != nil {
 		return Status{}, err
 	}
+	iv, err := ParseInterval(spec.Interval)
+	if err != nil {
+		return Status{}, err
+	}
+	spec.Interval = iv.Raw
 	if spec.RandomDelayMin < 0 {
 		spec.RandomDelayMin = 0
 	}
@@ -258,15 +337,16 @@ func (m *Manager) Status(ctx context.Context, preferred Backend, userScope bool,
 	}
 
 	st := Status{
-		Backend:         backend,
-		Scope:           scopeName(userScope),
-		ScheduleAt:      agentCfg.ScheduleAt,
-		RandomDelayMin:  agentCfg.RandomDelayMin,
-		AgentConfigPath: cfgPath,
-		TargetID:        agentCfg.TargetID,
-		PushURL:         agentCfg.PushURL,
-		KeyPrefix:       agentCfg.KeyPrefix,
-		OutboxDir:       agentCfg.OutboxDir,
+		Backend:          backend,
+		Scope:            scopeName(userScope),
+		ScheduleInterval: agentCfg.ScheduleInterval,
+		ScheduleAt:       agentCfg.ScheduleAt,
+		RandomDelayMin:   agentCfg.RandomDelayMin,
+		AgentConfigPath:  cfgPath,
+		TargetID:         agentCfg.TargetID,
+		PushURL:          agentCfg.PushURL,
+		KeyPrefix:        agentCfg.KeyPrefix,
+		OutboxDir:        agentCfg.OutboxDir,
 	}
 
 	switch backend {
@@ -349,7 +429,7 @@ func ResolveExecutablePath() (string, error) {
 
 // FormatSetupCommand는 비루트 사용자나 외부 가이드용 CLI 등록 명령어를 생성합니다.
 // 보안상 평문 키가 입력된 경우 마스킹 대신 호출자 판단에 따라 placeholder 또는 환경변수를 안내합니다.
-func FormatSetupCommand(targetID, pushURL, pushKey, at string, delayMin int, scheduler Backend, userScope bool, tags []string) string {
+func FormatSetupCommand(targetID, pushURL, pushKey, interval, at string, delayMin int, scheduler Backend, userScope bool, tags []string) string {
 	var parts []string
 	if !userScope {
 		parts = append(parts, "sudo")
@@ -366,6 +446,9 @@ func FormatSetupCommand(targetID, pushURL, pushKey, at string, delayMin int, sch
 	}
 	if k := strings.TrimSpace(pushKey); k != "" {
 		parts = append(parts, "--push-key", shellQuote(k))
+	}
+	if iv := strings.ToLower(strings.TrimSpace(interval)); iv != "" {
+		parts = append(parts, "--interval", shellQuote(iv))
 	}
 	if a := strings.TrimSpace(at); a != "" {
 		parts = append(parts, "--at", shellQuote(a))

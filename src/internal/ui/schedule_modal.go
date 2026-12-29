@@ -15,8 +15,8 @@ import (
 	"github.com/gdamore/tcell/v2"
 )
 
-// ScheduleModalFieldCount는 [F4] 스케줄 관리 모달의 전체 포커스 가능 항목 수(입력 5 + 토글 2 + 버튼 4)입니다.
-const ScheduleModalFieldCount = 11
+// ScheduleModalFieldCount는 [F4] 스케줄 관리 모달의 전체 포커스 가능 항목 수(입력 6 + 토글 2 + 버튼 4)입니다.
+const ScheduleModalFieldCount = 12
 
 // ScheduleModalState는 [F4] 에이전트 연동 및 일일 스케줄 관리 모달의 표시·편집 상태입니다.
 type ScheduleModalState struct {
@@ -33,20 +33,22 @@ type ScheduleModalState struct {
 	OutboxAuthFailed int
 	OutboxDeadLetter int
 
-	Field            int // 0:TargetID, 1:PushURL, 2:PushKey, 3:At, 4:Tags, 5:Scheduler, 6:Scope, 7:Ping, 8:Flush, 9:Save, 10:Remove
-	TargetID         string
-	TargetIDCursor   int
-	PushURL          string
-	PushURLCursor    int
-	PushKey          string
-	PushKeyCursor    int
-	KeyPrefix        string
-	ScheduleAt       string
-	ScheduleAtCursor int
-	Tags             string
-	TagsCursor       int
-	Scheduler        string // auto | systemd | cron | launchd
-	UserScope        bool
+	Field                  int // 0:TargetID, 1:PushURL, 2:PushKey, 3:Interval, 4:At, 5:Tags, 6:Scheduler, 7:Scope, 8:Ping, 9:Flush, 10:Save, 11:Remove
+	TargetID               string
+	TargetIDCursor         int
+	PushURL                string
+	PushURLCursor          int
+	PushKey                string
+	PushKeyCursor          int
+	KeyPrefix              string
+	ScheduleInterval       string
+	ScheduleIntervalCursor int
+	ScheduleAt             string
+	ScheduleAtCursor       int
+	Tags                   string
+	TagsCursor             int
+	Scheduler              string // auto | systemd | cron | launchd
+	UserScope              bool
 
 	StatusMsg   string
 	StatusIsErr bool
@@ -59,7 +61,7 @@ func renderScheduleModal(screen tcell.Screen, w, h int, st RenderState, hm *HitM
 	}
 
 	mw := minInt(w-6, 94)
-	mh := minInt(h-4, 24)
+	mh := minInt(h-4, 25)
 	if mw < 50 {
 		mw = maxInt(36, w-2)
 	}
@@ -147,18 +149,19 @@ func renderScheduleModal(screen tcell.Screen, w, h int, st RenderState, hm *HitM
 		keyPlaceholder = sm.KeyPrefix + "•••••••• (변경 시에만 입력)"
 	}
 	renderInputRow(2, "Push Key", keyDisplay, sm.PushKeyCursor, keyPlaceholder)
-	renderInputRow(3, "실행 시각 (--at)", sm.ScheduleAt, sm.ScheduleAtCursor, "03:00")
-	renderInputRow(4, "태그 (Tags)", sm.Tags, sm.TagsCursor, "prod,web")
+	renderInputRow(3, "실행 주기", sm.ScheduleInterval, sm.ScheduleIntervalCursor, "1d (예: 30m, 6h, 1d, 7d)")
+	renderInputRow(4, "실행 시각 (--at)", sm.ScheduleAt, sm.ScheduleAtCursor, "03:00")
+	renderInputRow(5, "태그 (Tags)", sm.Tags, sm.TagsCursor, "prod,web")
 
 	// 3) 선택 토글 2종 (스케줄러 / 스코프)
 	y++
 	if y < rect.Y+rect.H-5 {
 		schedStyle := st.Theme.ModalBg
-		if sm.Field == 5 {
+		if sm.Field == 6 {
 			schedStyle = st.Theme.RowSelected
 		}
 		scopeStyle := st.Theme.ModalBg
-		if sm.Field == 6 {
+		if sm.Field == 7 {
 			scopeStyle = st.Theme.RowSelected
 		}
 		scopeLabel := "system (root/sudo)"
@@ -169,7 +172,7 @@ func renderScheduleModal(screen tcell.Screen, w, h int, st RenderState, hm *HitM
 		schedVal := fmt.Sprintf(" < %s > ", dashEmpty(sm.Scheduler))
 		schedRect := PanelRect{X: x + labelW + 1, Y: y, W: DisplayWidth(schedVal), H: 1}
 		DrawString(screen, schedRect.X, y, schedVal, schedStyle)
-		hm.ScheduleButtons = append(hm.ScheduleButtons, HitRegion{Rect: schedRect, ID: 5})
+		hm.ScheduleButtons = append(hm.ScheduleButtons, HitRegion{Rect: schedRect, ID: 6})
 
 		sx := schedRect.X + schedRect.W + 3
 		if sx+24 < rect.X+rect.W-2 {
@@ -177,7 +180,7 @@ func renderScheduleModal(screen tcell.Screen, w, h int, st RenderState, hm *HitM
 			scopeVal := fmt.Sprintf(" < %s > ", scopeLabel)
 			scopeRect := PanelRect{X: sx + 8, Y: y, W: DisplayWidth(scopeVal), H: 1}
 			DrawString(screen, scopeRect.X, y, scopeVal, scopeStyle)
-			hm.ScheduleButtons = append(hm.ScheduleButtons, HitRegion{Rect: scopeRect, ID: 6})
+			hm.ScheduleButtons = append(hm.ScheduleButtons, HitRegion{Rect: scopeRect, ID: 7})
 		}
 		y += 2
 	}
@@ -188,10 +191,10 @@ func renderScheduleModal(screen tcell.Screen, w, h int, st RenderState, hm *HitM
 		id    int
 		label string
 	}{
-		{7, " [ 🔌 테스트 연결(Ping) ] "},
-		{8, " [ 📤 Outbox 전송 ] "},
-		{9, " [ 💾 등록/갱신 ] "},
-		{10, " [ 🗑️ 스케줄 해제 ] "},
+		{8, " [ 🔌 테스트 연결(Ping) ] "},
+		{9, " [ 📤 Outbox 전송 ] "},
+		{10, " [ 💾 등록/갱신 ] "},
+		{11, " [ 🗑️ 스케줄 해제 ] "},
 	}
 	bx := x
 	for _, b := range buttons {
