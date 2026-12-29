@@ -97,7 +97,8 @@
 | `--workers` | `<N>` | 병렬 권고 조회 워커 수 (`1`~`16`, 기본값: `4`) |
 | `--config` | `<경로>` | 설정 파일(`config.json`) 경로 지정 |
 | `--history-dir` | `<경로>` | 로컬 이력 저장 디렉토리 지정 |
-| `--daily` | 없음 | 1일 1회 전체 모듈 통합 점검 실행 및 설정된 `rec-api`로 Outbox 스풀 기반 gzip 전송 |
+| `--daily` | 없음 | 전체 모듈 통합 점검 실행 및 설정된 `rec-api`로 Outbox 스풀 기반 gzip 전송 (`--offline` 시 사내 `rec-api` 전송 지원, `--no-push`로 생략 가능) |
+| `--push` / `--push-report` / `--no-push` | 없음 / `<파일\|ID>` / 없음 | 수동 점검 결과 즉시 `rec-api` 전송 / 저장 보고서 사후 전송 / 전송 생략 |
 | `--target-id` | `<ID>` | 중앙 플랫폼 연동 대상 ID (`tgt_...`) |
 | `--push-url` | `<URL>` | `rec-api` 보고서 수신 URL (`https://.../api/v1/ingest/reports`) |
 | `--push-key` / `--push-key-file` | `<KEY>` / `<경로>` | `rec-api` 연동 KEY 또는 `0600` 키 파일 경로 (`SECAUDIT_PUSH_KEY` 환경변수 지원) |
@@ -155,6 +156,10 @@ sudo secaudit --setup-schedule \
 secaudit --schedule-status
 secaudit --ping
 secaudit --flush-outbox
+
+# 10) 수동 점검 결과 및 기존 저장 보고서 즉시 rec-api 전송
+secaudit --scan --profile kisa --push
+secaudit --push-report ./audit-report.json
 ```
 
 ---

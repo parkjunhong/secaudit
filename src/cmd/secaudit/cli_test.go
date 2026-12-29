@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -328,6 +329,156 @@ func TestRunWithDeps_DailyEndToEndWithMockRecAPI(t *testing.T) {
 	if gotReports.Load() != 1 || gotHeartbeats.Load() != 1 {
 		t.Fatalf("expected 1 report and 1 heartbeat, got reports=%d heartbeats=%d (stderr=%s)",
 			gotReports.Load(), gotHeartbeats.Load(), errBuf.String())
+	}
+}
+
+func TestRunWithDeps_ManualPush_PushReport_And_OfflineInternalPush(t *testing.T) {
+	var gotManual, gotPushRep, gotOfflineDaily atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/ingest/heartbeat" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"data":{"status":"ok"}}`))
+			return
+		}
+		if r.URL.Path != "/api/v1/ingest/reports" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		gzr, err := gzip.NewReader(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer func() {
+			if clErr := gzr.Close(); clErr != nil {
+				return
+			}
+		}()
+		raw, _ := io.ReadAll(gzr)
+		var rep audit.AuditReport
+		if err := json.Unmarshal(raw, &rep); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if ok, vErr := rep.VerifyIntegrity(); vErr != nil || !ok {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		switch {
+		case rep.Metadata.ScanType == "full-scan" && rep.Metadata.Agent != nil && rep.Metadata.Agent.ScheduleMode == "manual":
+			gotManual.Add(1)
+		case rep.Metadata.ReportID == "20261229-saved-001":
+			gotPushRep.Add(1)
+		case rep.Metadata.ScanType == "daily_full" && rep.Metadata.Mode == "offline":
+			gotOfflineDaily.Add(1)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"data":{"report_id":"` + rep.Metadata.ReportID + `","verified_sha256":true}}`))
+	}))
+	defer srv.Close()
+
+	// --push 와 --no-push 동시 사용 거부
+	if _, err := ParseArgs([]string{"--scan", "--push", "--no-push"}); !errors.Is(err, ErrInvalidOptionValue) {
+		t.Fatalf("expected ErrInvalidOptionValue for --push + --no-push, got %v", err)
+	}
+
+	tmp := t.TempDir()
+	deps := defaultRuntimeDeps()
+	deps.isTTY = func() bool { return false }
+	deps.isStderrTTY = func() bool { return false }
+	deps.runner = noopCLIRunner{}
+
+	// 1) 수동 --scan --push 전송 검증
+	var out, errBuf bytes.Buffer
+	if err := runWithDeps(context.Background(), []string{
+		"--scan", "--offline", "--push",
+		"--target-id", "tgt_manual_01",
+		"--push-url", srv.URL + "/api/v1/ingest/reports",
+		"--push-key", "sa_live_manualkey",
+		"--outbox-dir", filepath.Join(tmp, "outbox1"),
+		"--agent-config", filepath.Join(tmp, "agent1.json"),
+		"--user-schedule",
+	}, &out, &errBuf, deps); err != nil {
+		t.Fatalf("--scan --push failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	if gotManual.Load() != 1 {
+		t.Fatalf("expected 1 manual scan pushed, got %d", gotManual.Load())
+	}
+
+	// 2) 저장된 JSON 보고서 --push-report 전송 검증
+	savedRep := &audit.AuditReport{
+		Metadata: audit.ReportMetadata{
+			ReportID:      "20261229-saved-001",
+			SchemaVersion: audit.SchemaVersion,
+			ToolVersion:   "v2.0.0",
+			ScannedAt:     time.Now().UTC(),
+			Hostname:      "airgap-host",
+			Mode:          "offline",
+			ScanType:      "daily_full",
+		},
+		Findings: []audit.Finding{},
+	}
+	if err := savedRep.SealIntegrity(); err != nil {
+		t.Fatalf("SealIntegrity: %v", err)
+	}
+	repFile := filepath.Join(tmp, "saved.json")
+	rawRep, _ := json.Marshal(savedRep)
+	if err := os.WriteFile(repFile, rawRep, 0o600); err != nil {
+		t.Fatalf("write saved.json: %v", err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if err := runWithDeps(context.Background(), []string{
+		"--push-report", repFile,
+		"--target-id", "tgt_air_01",
+		"--push-url", srv.URL + "/api/v1/ingest/reports",
+		"--push-key", "sa_live_airkey",
+		"--outbox-dir", filepath.Join(tmp, "outbox2"),
+		"--agent-config", filepath.Join(tmp, "agent2.json"),
+		"--user-schedule",
+	}, &out, &errBuf, deps); err != nil {
+		t.Fatalf("--push-report failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	if gotPushRep.Load() != 1 || !strings.Contains(out.String(), "PUSH REPORT OK") {
+		t.Fatalf("expected --push-report success, got=%d out=%q", gotPushRep.Load(), out.String())
+	}
+
+	// 3) 사내 폐쇄망 --daily --offline 내부망 rec-api 자동 전송 검증 및 --no-push 생략 검증
+	out.Reset()
+	errBuf.Reset()
+	if err := runWithDeps(context.Background(), []string{
+		"--daily", "--offline",
+		"--target-id", "tgt_off_01",
+		"--push-url", srv.URL + "/api/v1/ingest/reports",
+		"--push-key", "sa_live_offkey",
+		"--outbox-dir", filepath.Join(tmp, "outbox3"),
+		"--history-dir", filepath.Join(tmp, "hist3"),
+		"--agent-config", filepath.Join(tmp, "agent3.json"),
+		"--user-schedule",
+	}, &out, &errBuf, deps); err != nil {
+		t.Fatalf("--daily --offline failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	if gotOfflineDaily.Load() != 1 {
+		t.Fatalf("expected --daily --offline to push to internal rec-api, got %d", gotOfflineDaily.Load())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if err := runWithDeps(context.Background(), []string{
+		"--daily", "--offline", "--no-push",
+		"--target-id", "tgt_off_01",
+		"--push-url", srv.URL + "/api/v1/ingest/reports",
+		"--push-key", "sa_live_offkey",
+		"--outbox-dir", filepath.Join(tmp, "outbox4"),
+		"--history-dir", filepath.Join(tmp, "hist4"),
+		"--agent-config", filepath.Join(tmp, "agent4.json"),
+		"--user-schedule",
+	}, &out, &errBuf, deps); err != nil {
+		t.Fatalf("--daily --offline --no-push failed: %v", err)
+	}
+	if gotOfflineDaily.Load() != 1 {
+		t.Fatalf("expected --no-push to skip rec-api push, got %d", gotOfflineDaily.Load())
 	}
 }
 
