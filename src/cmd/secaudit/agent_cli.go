@@ -55,6 +55,9 @@ func resolveEffectiveAgentSettings(opts *CLIOptions) (cfg config.AgentConfig, cf
 	if opts.HistoryDir != "" {
 		cfg.HistoryDir = config.ExpandPath(opts.HistoryDir)
 	}
+	if opts.ScheduleInterval != "" {
+		cfg.ScheduleInterval = opts.ScheduleInterval
+	}
 	if opts.ScheduleAt != "" {
 		cfg.ScheduleAt = opts.ScheduleAt
 	}
@@ -227,6 +230,9 @@ func runSetupScheduleCommand(ctx context.Context, opts *CLIOptions, stdout, stde
 	if opts.HistoryDir != "" {
 		cfg.HistoryDir = config.ExpandPath(opts.HistoryDir)
 	}
+	if opts.ScheduleInterval != "" {
+		cfg.ScheduleInterval = opts.ScheduleInterval
+	}
 	if opts.ScheduleAt != "" {
 		cfg.ScheduleAt = opts.ScheduleAt
 	}
@@ -287,6 +293,7 @@ func runSetupScheduleCommand(ctx context.Context, opts *CLIOptions, stdout, stde
 	st, sErr := schedMgr.Setup(ctx, schedule.Spec{
 		Backend:         backend,
 		UserScope:       opts.UserSchedule,
+		Interval:        cfg.ScheduleInterval,
 		At:              cfg.ScheduleAt,
 		RandomDelayMin:  cfg.RandomDelayMin,
 		AgentConfigPath: writePath,
@@ -298,8 +305,8 @@ func runSetupScheduleCommand(ctx context.Context, opts *CLIOptions, stdout, stde
 		return &exitError{code: 1, err: sErr}
 	}
 
-	_, _ = fmt.Fprintf(stdout, "일일 보안 감사 스케줄 등록 완료\n  - 백엔드       : %s (%s)\n  - 실행 시각    : 매일 %s (+랜덤 지연 최대 %d분)\n  - 설정 파일    : %s\n  - 등록 유닛    : %s\n",
-		st.Backend, st.Scope, cfg.ScheduleAt, cfg.RandomDelayMin, writePath, strings.Join(st.UnitPaths, ", "))
+	_, _ = fmt.Fprintf(stdout, "자동 보안 감사 스케줄 등록 완료\n  - 백엔드       : %s (%s)\n  - 실행 주기    : %s (기준 시각 %s, +랜덤 지연 최대 %d분)\n  - 설정 파일    : %s\n  - 등록 유닛    : %s\n",
+		st.Backend, st.Scope, cfg.ScheduleInterval, cfg.ScheduleAt, cfg.RandomDelayMin, writePath, strings.Join(st.UnitPaths, ", "))
 	if cfg.TargetID != "" || cfg.PushURL != "" {
 		_, _ = fmt.Fprintf(stdout, "  - Target ID    : %s\n  - Push URL     : %s\n  - Agent Key    : %s (0600 분리 저장)\n",
 			cfg.TargetID, cfg.PushURL, config.MaskAPIKey(rawKey))
@@ -360,10 +367,10 @@ func runScheduleStatusCommand(ctx context.Context, opts *CLIOptions, stdout, std
 	if st.KeyPrefix != "" {
 		keyDisp = st.KeyPrefix + "••••••••"
 	}
-	_, _ = fmt.Fprintf(stdout, `[secaudit 일일 스케줄 및 플랫폼 연동 상태]
+	_, _ = fmt.Fprintf(stdout, `[secaudit 자동 스케줄 및 플랫폼 연동 상태]
   - 스케줄 상태   : %s
   - 백엔드/스코프 : %s (%s)
-  - 실행 시각     : 매일 %s (+랜덤 지연 최대 %d분)
+  - 실행 주기     : %s (기준 시각 %s, +랜덤 지연 최대 %d분)
   - 다음 실행     : %s
   - 최근 실행     : %s (결과: %s)
   - 등록 유닛     : %s
@@ -373,7 +380,7 @@ func runScheduleStatusCommand(ctx context.Context, opts *CLIOptions, stdout, std
   - Agent Key     : %s
   - Outbox 스풀   : %s (대기=%d, 인증오류=%d, 격리=%d)
 `,
-		stateText, st.Backend, st.Scope, st.ScheduleAt, st.RandomDelayMin,
+		stateText, st.Backend, st.Scope, dashEmptyStr(st.ScheduleInterval), st.ScheduleAt, st.RandomDelayMin,
 		nextRun, lastRun, dashEmptyStr(st.LastResult),
 		dashEmptyStr(strings.Join(st.UnitPaths, ", ")),
 		dashEmptyStr(st.AgentConfigPath),

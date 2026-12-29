@@ -86,13 +86,14 @@ func TestApp_ScheduleModal_OpenEditPingAndUserRegister(t *testing.T) {
 	sm.TargetID = "tgt_tui_01"
 	sm.PushURL = srv.URL + "/api/v1/ingest/reports"
 	sm.PushKey = "sa_live_tui_secret"
+	sm.ScheduleInterval = "6h"
 	sm.ScheduleAt = "04:15"
 	sm.Scheduler = "cron"
 	sm.UserScope = true
 	application.draw()
 
-	// Ping 버튼 실행 (field 7)
-	sm.Field = 7
+	// Ping 버튼 실행 (field 8)
+	sm.Field = 8
 	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
 	select {
 	case msg := <-application.asyncCh:
@@ -104,14 +105,14 @@ func TestApp_ScheduleModal_OpenEditPingAndUserRegister(t *testing.T) {
 		t.Fatalf("expected ping success message, got err=%t msg=%q", sm.StatusIsErr, sm.StatusMsg)
 	}
 
-	// 사용자 스코프 스케줄 등록 (field 9)
-	sm.Field = 9
+	// 사용자 스코프 스케줄 등록 (field 10)
+	sm.Field = 10
 	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
-	if sm.StatusIsErr || !sm.Installed || !strings.Contains(mockCrontab, "--daily") {
-		t.Fatalf("expected user schedule registered, status=%q err=%t crontab=%q", sm.StatusMsg, sm.StatusIsErr, mockCrontab)
+	if sm.StatusIsErr || !sm.Installed || !strings.Contains(mockCrontab, "*/6 * * *") {
+		t.Fatalf("expected user schedule registered with 6h interval, status=%q err=%t crontab=%q", sm.StatusMsg, sm.StatusIsErr, mockCrontab)
 	}
-	if application.state.ScheduleBadgeText != "⏰ 04:15" {
-		t.Fatalf("expected header schedule badge '⏰ 04:15', got %q", application.state.ScheduleBadgeText)
+	if application.state.ScheduleBadgeText != "⏰ 6h" {
+		t.Fatalf("expected header schedule badge '⏰ 6h', got %q", application.state.ScheduleBadgeText)
 	}
 
 	// Esc로 닫기

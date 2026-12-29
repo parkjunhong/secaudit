@@ -22,6 +22,7 @@ import (
 const (
 	AgentSchemaVersion         = 1
 	DefaultScheduleAt          = "03:00"
+	DefaultScheduleInterval    = "1d"
 	DefaultRandomDelayMin      = 15
 	MaxRandomDelayMin          = 180
 	DefaultOutboxRetentionDays = 30
@@ -46,6 +47,7 @@ type AgentConfig struct {
 	KeyPrefix           string   `json:"key_prefix,omitempty"`
 	CACertPath          string   `json:"ca_cert_path,omitempty"`
 	Tags                []string `json:"tags,omitempty"`
+	ScheduleInterval    string   `json:"schedule_interval,omitempty"`
 	ScheduleAt          string   `json:"schedule_at,omitempty"`
 	RandomDelayMin      int      `json:"random_delay_min"`
 	Scheduler           string   `json:"scheduler,omitempty"`
@@ -64,6 +66,7 @@ func DefaultAgentConfig(userScope bool) AgentConfig {
 	isSystem := !userScope && os.Geteuid() == 0
 	cfg := AgentConfig{
 		SchemaVersion:       AgentSchemaVersion,
+		ScheduleInterval:    DefaultScheduleInterval,
 		ScheduleAt:          DefaultScheduleAt,
 		RandomDelayMin:      DefaultRandomDelayMin,
 		Scheduler:           "auto",
@@ -94,6 +97,11 @@ func (c *AgentConfig) Normalize(userScope bool) {
 		c.KeyFile = def.KeyFile
 	} else {
 		c.KeyFile = ExpandPath(c.KeyFile)
+	}
+	if strings.TrimSpace(c.ScheduleInterval) == "" {
+		c.ScheduleInterval = DefaultScheduleInterval
+	} else {
+		c.ScheduleInterval = strings.ToLower(strings.TrimSpace(c.ScheduleInterval))
 	}
 	if strings.TrimSpace(c.ScheduleAt) == "" {
 		c.ScheduleAt = DefaultScheduleAt

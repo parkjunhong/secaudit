@@ -106,7 +106,7 @@
 | `--outbox-dir` / `--agent-config` | `<경로>` | 로컬 Outbox 스풀 디렉토리 / 에이전트 설정(`agent.json`) 경로 |
 | `--flush-outbox` / `--ping` / `--heartbeat` | 없음 | Outbox 미전송 보고서 재전송 / `rec-api` 연결 테스트 / 생존 Heartbeat 보고 |
 | `--setup-schedule` / `--schedule-status` / `--remove-schedule` | 없음 | OS 스케줄러(`systemd` / `cron` / `launchd`) 일일 점검 등록·상태 조회·제거 |
-| `--at` / `--random-delay` / `--scheduler` | `<HH:MM>` / `<분>` / `<백엔드>` | 일일 실행 시각(기본 `03:00`) / 랜덤 지연(기본 `15`분) / 백엔드(`auto\|systemd\|cron\|launchd`) |
+| `--interval` / `--at` / `--random-delay` / `--scheduler` | `<표현식>` / `<HH:MM>` / `<분>` / `<백엔드>` | 실행 주기(`[1-9][0-9]*[m\|h\|d]`, 기본 `1d`) / 기준 시각(기본 `03:00`) / 랜덤 지연(기본 `15`분) / 백엔드(`auto\|systemd\|cron\|launchd`) |
 | `--user-schedule` / `--skip-ping` | 없음 | 비루트 사용자 스코프 스케줄 관리 / 등록 시 사전 Ping 테스트 생략 |
 | `--verbose` | 없음 | 상세 디버그 로그 출력 (`stderr`) |
 | `--version` / `--help` | 없음 | 버전 / 도움말 출력 |
@@ -145,11 +145,12 @@ sudo secaudit --scan --profile all --check-restart \
 secaudit --scan --scan-path ./my-app --format cyclonedx --output ./sbom.cdx.json
 secaudit --inventory ./hosts.yaml --format html --output ./fleet-dashboard.html
 
-# 9) 중앙 플랫폼(rec-api) 연동 및 일일 자동 점검 스케줄 등록/조회/테스트
+# 9) 중앙 플랫폼(rec-api) 연동 및 자동 점검 스케줄 등록/조회/테스트
 sudo secaudit --setup-schedule \
   --target-id tgt_01J8K9M2N3P4Q5R6S7T8 \
   --push-url https://sec-api.example.com/api/v1/ingest/reports \
   --push-key sa_live_9a4f8c2e1b7d... \
+  --interval 6h \
   --at 03:00
 secaudit --schedule-status
 secaudit --ping

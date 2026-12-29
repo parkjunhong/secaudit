@@ -136,6 +136,7 @@ func TestParseArgs_PlatformAndScheduleOptions(t *testing.T) {
 		"--target-id", "tgt_01J8K9M2N3P4Q5R6S7T8",
 		"--push-url", "https://sec-api.example.com/api/v1/ingest/reports",
 		"--push-key", "sa_live_9a4f8c2e1b7d",
+		"--interval", "6H",
 		"--at", "03:00",
 		"--random-delay", "20",
 		"--scheduler", "systemd",
@@ -147,7 +148,7 @@ func TestParseArgs_PlatformAndScheduleOptions(t *testing.T) {
 		t.Fatalf("ParseArgs platform options failed: %v", err)
 	}
 	if !opts.SetupSchedule || opts.TargetID != "tgt_01J8K9M2N3P4Q5R6S7T8" ||
-		opts.ScheduleAt != "03:00" || opts.RandomDelay == nil || *opts.RandomDelay != 20 ||
+		opts.ScheduleInterval != "6h" || opts.ScheduleAt != "03:00" || opts.RandomDelay == nil || *opts.RandomDelay != 20 ||
 		opts.Scheduler != "systemd" || len(opts.Tags) != 2 || !opts.UserSchedule || !opts.SkipPing {
 		t.Fatalf("unexpected platform opts: %+v", opts)
 	}
@@ -155,7 +156,20 @@ func TestParseArgs_PlatformAndScheduleOptions(t *testing.T) {
 		t.Fatal("expected HasHeadlessQuery true for --setup-schedule")
 	}
 
-	// 잘못된 시각 및 Short Option 거부 검증
+	// --interval=30m 등호 형식 검증
+	if ivOpts, err := ParseArgs([]string{"--interval=30m"}); err != nil || ivOpts.ScheduleInterval != "30m" {
+		t.Fatalf("expected --interval=30m parsed, opts=%+v err=%v", ivOpts, err)
+	}
+
+	// 잘못된 주기·시각 및 Short Option 거부 검증
+	for _, bad := range []string{"0m", "1.5h", "24x", "999d"} {
+		if _, err := ParseArgs([]string{"--interval", bad}); !errors.Is(err, ErrInvalidOptionValue) {
+			t.Fatalf("expected ErrInvalidOptionValue for --interval %s, got %v", bad, err)
+		}
+	}
+	if _, err := ParseArgs([]string{"--interval=-5m"}); !errors.Is(err, ErrInvalidOptionValue) {
+		t.Fatalf("expected ErrInvalidOptionValue for --interval=-5m, got %v", err)
+	}
 	if _, err := ParseArgs([]string{"--at", "25:99"}); !errors.Is(err, ErrInvalidOptionValue) {
 		t.Fatalf("expected ErrInvalidOptionValue for invalid --at, got %v", err)
 	}
@@ -207,7 +221,7 @@ func TestRunWithDeps_PingAndScheduleStatus(t *testing.T) {
 	}, &out, &errBuf, deps); err != nil {
 		t.Fatalf("--schedule-status json failed: %v", err)
 	}
-	if !strings.Contains(out.String(), `"scope": "user"`) {
+	if !strings.Contains(out.String(), `"scope": "user"`) || !strings.Contains(out.String(), `"schedule_interval": "1d"`) {
 		t.Fatalf("unexpected schedule-status json: %q", out.String())
 	}
 }

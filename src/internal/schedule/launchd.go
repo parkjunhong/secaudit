@@ -39,7 +39,15 @@ func (m *Manager) launchdPlistPath(userScope bool) (string, error) {
 
 // RenderLaunchdPlist는 macOS launchd용 XML plist 본문을 생성합니다.
 func RenderLaunchdPlist(spec Spec, logPath string) (string, error) {
-	h, min, err := ParseTimeHHMM(spec.At)
+	iv, err := ParseInterval(spec.Interval)
+	if err != nil {
+		return "", err
+	}
+	at := strings.TrimSpace(spec.At)
+	if at == "" {
+		at = config.DefaultScheduleAt
+	}
+	h, min, err := ParseTimeHHMM(at)
 	if err != nil {
 		return "", err
 	}
@@ -61,6 +69,20 @@ func RenderLaunchdPlist(spec Spec, logPath string) (string, error) {
 		fmt.Fprintf(&argXML, "    <string>%s</string>\n", xmlEscape(a))
 	}
 
+	var scheduleXML string
+	if iv.IsDaily() {
+		scheduleXML = fmt.Sprintf(`  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>%d</integer>
+    <key>Minute</key>
+    <integer>%d</integer>
+  </dict>`, runH, runM)
+	} else {
+		scheduleXML = fmt.Sprintf(`  <key>StartInterval</key>
+  <integer>%d</integer>`, iv.Seconds)
+	}
+
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -75,20 +97,14 @@ func RenderLaunchdPlist(spec Spec, logPath string) (string, error) {
     <key>%s</key>
     <string>daily_launchd</string>
   </dict>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key>
-    <integer>%d</integer>
-    <key>Minute</key>
-    <integer>%d</integer>
-  </dict>
+%s
   <key>StandardOutPath</key>
   <string>%s</string>
   <key>StandardErrorPath</key>
   <string>%s</string>
 </dict>
 </plist>
-`, launchdLabel, argXML.String(), config.EnvScheduleMode, runH, runM, xmlEscape(logPath), xmlEscape(logPath)), nil
+`, launchdLabel, argXML.String(), config.EnvScheduleMode, scheduleXML, xmlEscape(logPath), xmlEscape(logPath)), nil
 }
 
 func (m *Manager) launchdDomain(userScope bool) string {

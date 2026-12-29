@@ -30,7 +30,15 @@ const (
 
 // RenderCronEntry는 /etc/cron.d(시스템) 또는 사용자 crontab 항목 본문을 생성합니다.
 func RenderCronEntry(spec Spec) (string, error) {
-	h, min, err := ParseTimeHHMM(spec.At)
+	iv, err := ParseInterval(spec.Interval)
+	if err != nil {
+		return "", err
+	}
+	at := strings.TrimSpace(spec.At)
+	if at == "" {
+		at = config.DefaultScheduleAt
+	}
+	h, min, err := ParseTimeHHMM(at)
 	if err != nil {
 		return "", err
 	}
@@ -38,6 +46,8 @@ func RenderCronEntry(spec Spec) (string, error) {
 	totalMin := (h*60 + min + offset) % (24 * 60)
 	runH := totalMin / 60
 	runM := totalMin % 60
+
+	cronExpr, noteComment := buildCronScheduleExpr(iv, runH, runM)
 
 	var cmdParts []string
 	cmdParts = append(cmdParts, fmt.Sprintf("%s=daily_cron", config.EnvScheduleMode))
@@ -49,12 +59,64 @@ func RenderCronEntry(spec Spec) (string, error) {
 		cmdParts = append(cmdParts, "--offline")
 	}
 
-	if spec.UserScope {
-		return fmt.Sprintf("%s\n%d %d * * * %s >/dev/null 2>&1\n%s\n",
-			cronBeginMarker, runM, runH, strings.Join(cmdParts, " "), cronEndMarker), nil
+	noteLine := ""
+	if noteComment != "" {
+		noteLine = "# " + noteComment + "\n"
 	}
-	return fmt.Sprintf("# Managed by secaudit --setup-schedule\nSHELL=/bin/sh\nPATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin\n%d %d * * * root %s >/dev/null 2>&1\n",
-		runM, runH, strings.Join(cmdParts, " ")), nil
+
+	if spec.UserScope {
+		return fmt.Sprintf("%s\n%s%s %s >/dev/null 2>&1\n%s\n",
+			cronBeginMarker, noteLine, cronExpr, strings.Join(cmdParts, " "), cronEndMarker), nil
+	}
+	return fmt.Sprintf("# Managed by secaudit --setup-schedule (interval=%s)\n%sSHELL=/bin/sh\nPATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin\n%s root %s >/dev/null 2>&1\n",
+		iv.Raw, noteLine, cronExpr, strings.Join(cmdParts, " ")), nil
+}
+
+func buildCronScheduleExpr(iv Interval, runH, runM int) (expr, note string) {
+	switch iv.Unit {
+	case "m":
+		if iv.Value <= 59 {
+			return fmt.Sprintf("*/%d * * * *", iv.Value), ""
+		}
+		hours := iv.Minutes / 60
+		if iv.Minutes%60 != 0 {
+			note = fmt.Sprintf("Note: cron does not support exact %s interval; approximated to %dh", iv.Raw, hours)
+		}
+		return buildCronHourExpr(hours, runH, runM, iv.Raw, note)
+	case "h":
+		return buildCronHourExpr(iv.Value, runH, runM, iv.Raw, "")
+	default: // "d"
+		return buildCronDayExpr(iv.Value, runH, runM, iv.Raw, "")
+	}
+}
+
+func buildCronHourExpr(hours, runH, runM int, raw, existingNote string) (expr, note string) {
+	note = existingNote
+	if hours == 24 {
+		return fmt.Sprintf("%d %d * * *", runM, runH), note
+	}
+	if hours < 24 {
+		return fmt.Sprintf("%d */%d * * *", runM, hours), note
+	}
+	days := hours / 24
+	if hours%24 != 0 && note == "" {
+		note = fmt.Sprintf("Note: cron does not support exact %s interval; approximated to %dd", raw, days)
+	}
+	return buildCronDayExpr(days, runH, runM, raw, note)
+}
+
+func buildCronDayExpr(days, runH, runM int, raw, existingNote string) (expr, note string) {
+	note = existingNote
+	if days <= 1 {
+		return fmt.Sprintf("%d %d * * *", runM, runH), note
+	}
+	if days > 31 {
+		if note == "" {
+			note = fmt.Sprintf("Note: cron day-of-month step capped at 31 for %s", raw)
+		}
+		days = 31
+	}
+	return fmt.Sprintf("%d %d */%d * *", runM, runH, days), note
 }
 
 func (m *Manager) cronSystemPath() string {
@@ -226,7 +288,17 @@ func parseCronTimeFromContent(content string) string {
 		}
 		fields := strings.Fields(t)
 		if len(fields) >= 5 {
-			return fmt.Sprintf("매일 %02s:%02s (cron)", fields[1], fields[0])
+			minF, hourF, domF := fields[0], fields[1], fields[2]
+			switch {
+			case strings.HasPrefix(minF, "*/"):
+				return fmt.Sprintf("매 %s분 (cron)", strings.TrimPrefix(minF, "*/"))
+			case strings.HasPrefix(hourF, "*/"):
+				return fmt.Sprintf("매 %s시간 :%02s (cron)", strings.TrimPrefix(hourF, "*/"), minF)
+			case strings.HasPrefix(domF, "*/"):
+				return fmt.Sprintf("매 %s일 %02s:%02s (cron)", strings.TrimPrefix(domF, "*/"), hourF, minF)
+			default:
+				return fmt.Sprintf("매일 %02s:%02s (cron)", hourF, minF)
+			}
 		}
 	}
 	return ""
