@@ -168,6 +168,9 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 	if opts.FlushOutbox {
 		return runFlushOutboxCommand(ctx, opts, stdout, stderr, deps)
 	}
+	if opts.PushReport != "" {
+		return runPushReportCommand(ctx, opts, histStore, stdout, stderr, deps)
+	}
 	if opts.Daily {
 		return runDailyCommand(ctx, opts, engine, cfg, histStore, stdout, stderr, deps)
 	}
@@ -468,6 +471,20 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 	}
 
 	// 6) Headless 감사 실행 (--scan / --package / --oss-number)
+	wantPush := (opts.Push || opts.PushURL != "") && !opts.NoPush
+	var pushAgentCfg config.AgentConfig
+	var pushCfgPath, pushKey string
+	if wantPush {
+		var pErr error
+		pushAgentCfg, pushCfgPath, pushKey, pErr = resolveEffectiveAgentSettings(opts)
+		if pErr != nil {
+			if _, wErr := fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m %v\n", pErr); wErr != nil {
+				return &exitError{code: 1, err: pErr}
+			}
+			return &exitError{code: 1, err: pErr}
+		}
+	}
+
 	spinnerEnabled := !opts.Verbose && deps.isStderrTTY != nil && deps.isStderrTTY()
 	spinner := NewStepSpinner(stderr, spinnerEnabled)
 	spinner.Start("보안 감사 초기화 중")
@@ -490,6 +507,9 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 		SecretDirs:      opts.SecretDirs,
 		ScanPath:        opts.ScanPath,
 		CheckContainers: opts.CheckContainers,
+		TargetID:        pushAgentCfg.TargetID,
+		ScheduleMode:    "manual",
+		Tags:            pushAgentCfg.Tags,
 	}, func(pev audit.ProgressEvent) {
 		if pev.Label != "" {
 			spinner.UpdateLabel(pev.Label)
@@ -574,6 +594,12 @@ func runWithDeps(ctx context.Context, argv []string, stdout, stderr io.Writer, d
 
 	if err := outputReport(stdout, stderr, rep, opts, deps); err != nil {
 		return err
+	}
+
+	if wantPush {
+		if pErr := pushReportViaOutbox(ctx, rep, pushAgentCfg, pushCfgPath, pushKey, opts, stderr, deps, false, true); pErr != nil {
+			return &exitError{code: 1, err: pErr}
+		}
 	}
 
 	if opts.NotifyWebhook != "" {

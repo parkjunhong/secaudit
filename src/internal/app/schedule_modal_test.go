@@ -27,12 +27,20 @@ import (
 
 func TestApp_ScheduleModal_OpenEditPingAndUserRegister(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/ingest/ping" && r.Header.Get("X-Target-ID") == "tgt_tui_01" && r.Header.Get("X-Agent-Key") == "sa_live_tui_secret" {
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"data":{"target_id":"tgt_tui_01","target_name":"tui-node-01","key_id":"key_9","status":"active"}}`))
+		if r.Header.Get("X-Target-ID") != "tgt_tui_01" || r.Header.Get("X-Agent-Key") != "sa_live_tui_secret" {
+			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		w.WriteHeader(http.StatusUnauthorized)
+		switch r.URL.Path {
+		case "/api/v1/ingest/ping":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"data":{"target_id":"tgt_tui_01","target_name":"tui-node-01","key_id":"key_9","status":"active"}}`))
+		case "/api/v1/ingest/reports":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"data":{"report_id":"tui-rep-1","target_id":"tgt_tui_01","verified_sha256":true}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
 	}))
 	defer srv.Close()
 
@@ -105,8 +113,33 @@ func TestApp_ScheduleModal_OpenEditPingAndUserRegister(t *testing.T) {
 		t.Fatalf("expected ping success message, got err=%t msg=%q", sm.StatusIsErr, sm.StatusMsg)
 	}
 
-	// 사용자 스코프 스케줄 등록 (field 10)
-	sm.Field = 10
+	// 현재 보고서 즉시 전송 버튼 실행 (field 9)
+	rep := &audit.AuditReport{
+		Metadata: audit.ReportMetadata{
+			ReportID:      "tui-rep-1",
+			SchemaVersion: audit.SchemaVersion,
+			Hostname:      "tui-node-01",
+		},
+		Findings: []audit.Finding{},
+	}
+	if err := rep.SealIntegrity(); err != nil {
+		t.Fatalf("SealIntegrity: %v", err)
+	}
+	application.state.Report = rep
+	sm.Field = 9
+	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	select {
+	case msg := <-application.asyncCh:
+		application.handleAsyncResult(msg)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for schedule_push_current async result")
+	}
+	if sm.StatusIsErr || !strings.Contains(sm.StatusMsg, "현재 보고서 전송 완료") {
+		t.Fatalf("expected current report push success, got err=%t msg=%q", sm.StatusIsErr, sm.StatusMsg)
+	}
+
+	// 사용자 스코프 스케줄 등록 (field 11)
+	sm.Field = 11
 	application.handleKey(ctx, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
 	if sm.StatusIsErr || !sm.Installed || !strings.Contains(mockCrontab, "*/6 * * *") {
 		t.Fatalf("expected user schedule registered with 6h interval, status=%q err=%t crontab=%q", sm.StatusMsg, sm.StatusIsErr, mockCrontab)

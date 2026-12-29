@@ -412,6 +412,123 @@ func runRemoveScheduleCommand(ctx context.Context, opts *CLIOptions, stdout, std
 	return nil
 }
 
+func runPushReportCommand(ctx context.Context, opts *CLIOptions, histStore *history.Store, stdout, stderr io.Writer, deps runtimeDeps) error {
+	rep, loadedPath, err := histStore.Load(opts.PushReport)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m 전송할 보고서 로드 실패: %v\n", err)
+		return &exitError{code: 1, err: err}
+	}
+	ok, vErr := rep.VerifyIntegrity()
+	if vErr != nil || !ok {
+		errMsg := fmt.Errorf("보고서 SHA-256 무결성 검증에 실패했습니다 (%s)", loadedPath)
+		_, _ = fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m %v\n", errMsg)
+		return &exitError{code: 1, err: errMsg}
+	}
+
+	agentCfg, cfgPath, pushKey, err := resolveEffectiveAgentSettings(opts)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m %v\n", err)
+		return &exitError{code: 1, err: err}
+	}
+	if err := pushReportViaOutbox(ctx, rep, agentCfg, cfgPath, pushKey, opts, stderr, deps, false, true); err != nil {
+		return &exitError{code: 1, err: err}
+	}
+	_, _ = fmt.Fprintf(stdout, "PUSH REPORT OK: report=%s target=%s source=%s\n", rep.Metadata.ReportID, agentCfg.TargetID, loadedPath)
+	return nil
+}
+
+// pushReportViaOutbox는 보고서를 Outbox에 원자적 적재 후 rec-api로 Flush합니다.
+// --offline 모드에서도 사내 폐쇄망 rec-api(push_url)가 설정되어 있으면 전송을 시도하며,
+// 전송 자체를 생략하려면 --no-push 옵션을 사용합니다.
+func pushReportViaOutbox(
+	ctx context.Context,
+	rep *audit.AuditReport,
+	agentCfg config.AgentConfig,
+	cfgPath string,
+	pushKey string,
+	opts *CLIOptions,
+	stderr io.Writer,
+	deps runtimeDeps,
+	sendHeartbeat bool,
+	strict bool,
+) error {
+	if opts.NoPush {
+		_, _ = fmt.Fprintf(stderr, "\033[1;32m[INFO]\033[0m --no-push 옵션으로 rec-api 전송을 생략했습니다.\n")
+		return nil
+	}
+	if agentCfg.PushURL == "" || agentCfg.TargetID == "" {
+		if strict {
+			err := fmt.Errorf("--target-id 및 --push-url(또는 agent.json 설정)이 필요합니다")
+			_, _ = fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m %v\n", err)
+			return err
+		}
+		return nil
+	}
+
+	ob := ingest.NewOutbox(agentCfg.OutboxDir, agentCfg.OutboxRetentionDays, agentCfg.OutboxMaxItems)
+	if spPath, eErr := ob.Enqueue(rep); eErr != nil {
+		_, _ = fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m Outbox 스풀 적재 실패: %v\n", eErr)
+		if strict {
+			return eErr
+		}
+	} else {
+		debugLog(stderr, opts.Verbose, "outbox enqueued: %s", spPath)
+	}
+
+	if pushKey == "" {
+		err := fmt.Errorf("연동 KEY가 없어 보고서를 Outbox(%s)에 보관했습니다", agentCfg.OutboxDir)
+		_, _ = fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m %v\n", err)
+		if strict {
+			return err
+		}
+		return nil
+	}
+
+	client, cErr := newIngestClientFromSettings(agentCfg, pushKey)
+	if cErr != nil {
+		_, _ = fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m rec-api 클라이언트 초기화 실패 (Outbox 보관됨): %v\n", cErr)
+		if strict {
+			return cErr
+		}
+		return nil
+	}
+
+	spinner := NewStepSpinner(stderr, !opts.Verbose && deps.isStderrTTY != nil && deps.isStderrTTY())
+	spinner.Start("rec-api 보고서 전송 중 (Outbox Flush)")
+	fRes, fErr := ob.Flush(ctx, client, spinner.UpdateLabel)
+	spinner.Clear()
+	for _, w := range fRes.Warnings {
+		_, _ = fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m 서버 경고: %s\n", w)
+	}
+	if fErr != nil {
+		_, _ = fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m rec-api 전송 실패 (Outbox 잔여 %d건, --flush-outbox 또는 다음 주기에 재전송): %v\n", fRes.Pending, fErr)
+		if strict {
+			return fErr
+		}
+		return nil
+	}
+
+	_, _ = fmt.Fprintf(stderr, "\033[1;32m[INFO]\033[0m rec-api 전송 완료 (신규=%d, 중복=%d, 격리=%d, 잔여=%d)\n",
+		fRes.Sent, fRes.Duplicates, fRes.DeadLettered, fRes.Pending)
+
+	if sendHeartbeat {
+		schedMgr := schedule.NewManager(deps.runner)
+		schedSt, _ := schedMgr.Status(ctx, schedule.BackendAuto, opts.UserSchedule, cfgPath)
+		machineID := ""
+		if rep.Metadata.Agent != nil {
+			machineID = rep.Metadata.Agent.MachineID
+		}
+		_, _ = client.SendHeartbeat(ctx, ingest.HeartbeatRequest{
+			MachineID:     machineID,
+			Hostname:      rep.Metadata.Hostname,
+			ToolVersion:   Version,
+			OutboxPending: fRes.Pending,
+			NextRunAt:     schedSt.NextRunAt,
+		})
+	}
+	return nil
+}
+
 func runDailyCommand(ctx context.Context, opts *CLIOptions, engine *audit.Engine, cfg config.Config, histStore *history.Store, stdout, stderr io.Writer, deps runtimeDeps) error {
 	agentCfg, cfgPath, pushKey, err := resolveEffectiveAgentSettings(opts)
 	if err != nil {
@@ -501,49 +618,9 @@ func runDailyCommand(ctx context.Context, opts *CLIOptions, engine *audit.Engine
 		}
 	}
 
-	// Outbox-First 기반 rec-api 전송
-	if agentCfg.PushURL != "" && agentCfg.TargetID != "" {
-		ob := ingest.NewOutbox(agentCfg.OutboxDir, agentCfg.OutboxRetentionDays, agentCfg.OutboxMaxItems)
-		if spPath, eErr := ob.Enqueue(rep); eErr != nil {
-			_, _ = fmt.Fprintf(stderr, "\033[1;31m[ERROR]\033[0m Outbox 스풀 적재 실패: %v\n", eErr)
-		} else {
-			debugLog(stderr, opts.Verbose, "outbox enqueued: %s", spPath)
-		}
-
-		if !onlineMode {
-			_, _ = fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m 오프라인 모드이므로 보고서를 Outbox(%s)에 보관했습니다.\n", agentCfg.OutboxDir)
-		} else if pushKey == "" {
-			_, _ = fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m 연동 KEY가 없어 보고서를 Outbox(%s)에 보관했습니다.\n", agentCfg.OutboxDir)
-		} else if client, cErr := newIngestClientFromSettings(agentCfg, pushKey); cErr != nil {
-			_, _ = fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m rec-api 클라이언트 초기화 실패 (Outbox 보관됨): %v\n", cErr)
-		} else {
-			spinner.Start("rec-api 보고서 전송 중 (Outbox Flush)")
-			fRes, fErr := ob.Flush(ctx, client, spinner.UpdateLabel)
-			spinner.Clear()
-			for _, w := range fRes.Warnings {
-				_, _ = fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m 서버 경고: %s\n", w)
-			}
-			if fErr != nil {
-				_, _ = fmt.Fprintf(stderr, "\033[1;33m[WARN]\033[0m rec-api 전송 실패 (Outbox 잔여 %d건, 다음 주기에 자동 재전송): %v\n", fRes.Pending, fErr)
-			} else {
-				_, _ = fmt.Fprintf(stderr, "\033[1;32m[INFO]\033[0m rec-api 전송 완료 (신규=%d, 중복=%d, 격리=%d, 잔여=%d)\n",
-					fRes.Sent, fRes.Duplicates, fRes.DeadLettered, fRes.Pending)
-				// 경량 Heartbeat는 최선 노력(best-effort)으로 보고
-				schedMgr := schedule.NewManager(deps.runner)
-				schedSt, _ := schedMgr.Status(ctx, schedule.BackendAuto, opts.UserSchedule, cfgPath)
-				machineID := ""
-				if rep.Metadata.Agent != nil {
-					machineID = rep.Metadata.Agent.MachineID
-				}
-				_, _ = client.SendHeartbeat(ctx, ingest.HeartbeatRequest{
-					MachineID:     machineID,
-					Hostname:      rep.Metadata.Hostname,
-					ToolVersion:   Version,
-					OutboxPending: fRes.Pending,
-					NextRunAt:     schedSt.NextRunAt,
-				})
-			}
-		}
+	// Outbox-First 기반 rec-api 전송 (--offline이어도 사내 rec-api 설정 시 전송, --no-push로 생략 가능)
+	if pErr := pushReportViaOutbox(ctx, rep, agentCfg, cfgPath, pushKey, opts, stderr, deps, true, false); pErr != nil {
+		debugLog(stderr, opts.Verbose, "daily push warning: %v", pErr)
 	}
 
 	if opts.OutputFile != "" || opts.Format != "" {

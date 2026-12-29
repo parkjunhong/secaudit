@@ -23,7 +23,7 @@ import (
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.29.1"
+const FileVersion = "2026.12.29.2"
 
 // 빌드 시 -ldflags로 주입되는 버전 메타데이터입니다.
 var (
@@ -90,6 +90,9 @@ type CLIOptions struct {
 	BridgePort       *int
 	BridgeSocket     string
 	Daily            bool
+	Push             bool
+	PushReport       string
+	NoPush           bool
 	TargetID         string
 	PushURL          string
 	PushKey          string
@@ -139,6 +142,7 @@ func (o *CLIOptions) HasHeadlessQuery() bool {
 		o.CheckContainers ||
 		o.InventoryPath != "" ||
 		o.Daily ||
+		o.PushReport != "" ||
 		o.FlushOutbox ||
 		o.Ping ||
 		o.Heartbeat ||
@@ -532,6 +536,22 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 				return nil, err
 			}
 			opts.Daily = true
+		case "--push":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.Push = true
+		case "--push-report":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			opts.PushReport = strings.TrimSpace(v)
+		case "--no-push":
+			if err := requireNoVal(); err != nil {
+				return nil, err
+			}
+			opts.NoPush = true
 		case "--target-id":
 			v, err := nextSingle()
 			if err != nil {
@@ -677,6 +697,9 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 	if opts.VerifyReport != "" && opts.PubKeyPath == "" {
 		return nil, fmt.Errorf("--verify-report 옵션은 --pubkey <공개키> 옵션과 함께 사용해야 합니다: %w", ErrInvalidOptionValue)
 	}
+	if opts.Push && opts.NoPush {
+		return nil, fmt.Errorf("--push 옵션과 --no-push 옵션은 함께 사용할 수 없습니다: %w", ErrInvalidOptionValue)
+	}
 	if opts.Format != "" && !config.IsValidFormat(opts.Format) {
 		return nil, fmt.Errorf("--format 값은 txt|json|html|md|csv|sarif|cyclonedx|spdx|prom 중 하나여야 합니다 (%s): %w", opts.Format, ErrInvalidOptionValue)
 	}
@@ -746,6 +769,9 @@ func WriteHelp(w io.Writer) {
   --bridge-port <포트>         원격 공용 ssh-clip-bridge 루프백 포트 (기본값: 24891, 0: 비활성).
   --bridge-socket <경로>       원격 공용 ssh-clip-bridge Unix 도메인 소켓 경로 (지정 시 TCP보다 우선).
   --daily                      1일 1회 전체 모듈 통합 보안 감사 실행 및 설정된 rec-api로 Outbox 전송.
+  --push                       수동 점검(--scan/--package/--profile 등) 결과를 설정된 rec-api로 전송.
+  --push-report <파일|ID>      이미 저장된 JSON 보고서 또는 로컬 이력 ID를 rec-api로 사후 전송.
+  --no-push                    --daily 실행 시 rec-api 전송을 생략하고 로컬 저장만 수행.
   --target-id <ID>             중앙 플랫폼 연동 대상 ID (tgt_...).
   --push-url <URL>             rec-api 보고서 수신 엔드포인트 URL (예: https://.../api/v1/ingest/reports).
   --push-key <KEY>             rec-api 인증용 연동 KEY (환경변수 SECAUDIT_PUSH_KEY 우선 권장).
