@@ -15,8 +15,8 @@ import (
 	"github.com/gdamore/tcell/v2"
 )
 
-// ScheduleModalFieldCount는 [F4] 스케줄 관리 모달의 전체 포커스 가능 항목 수(입력 6 + 토글 2 + 버튼 4)입니다.
-const ScheduleModalFieldCount = 12
+// ScheduleModalFieldCount는 [F4] 스케줄 관리 모달의 전체 포커스 가능 항목 수(입력 6 + 토글 2 + 버튼 5)입니다.
+const ScheduleModalFieldCount = 13
 
 // ScheduleModalState는 [F4] 에이전트 연동 및 일일 스케줄 관리 모달의 표시·편집 상태입니다.
 type ScheduleModalState struct {
@@ -33,7 +33,7 @@ type ScheduleModalState struct {
 	OutboxAuthFailed int
 	OutboxDeadLetter int
 
-	Field                  int // 0:TargetID, 1:PushURL, 2:PushKey, 3:Interval, 4:At, 5:Tags, 6:Scheduler, 7:Scope, 8:Ping, 9:Flush, 10:Save, 11:Remove
+	Field                  int // 0:TargetID, 1:PushURL, 2:PushKey, 3:Interval, 4:At, 5:Tags, 6:Scheduler, 7:Scope, 8:Ping, 9:PushCurrent, 10:Flush, 11:Save, 12:Remove
 	TargetID               string
 	TargetIDCursor         int
 	PushURL                string
@@ -185,16 +185,17 @@ func renderScheduleModal(screen tcell.Screen, w, h int, st RenderState, hm *HitM
 		y += 2
 	}
 
-	// 4) 액션 버튼 4종
+	// 4) 액션 버튼 5종
 	btnY := minInt(y, rect.Y+rect.H-4)
 	buttons := []struct {
 		id    int
 		label string
 	}{
-		{8, " [ 🔌 테스트 연결(Ping) ] "},
-		{9, " [ 📤 Outbox 전송 ] "},
-		{10, " [ 💾 등록/갱신 ] "},
-		{11, " [ 🗑️ 스케줄 해제 ] "},
+		{8, " [🔌 Ping] "},
+		{9, " [📨 현재보고서] "},
+		{10, " [📤 Outbox] "},
+		{11, " [💾 등록/갱신] "},
+		{12, " [🗑️ 해제] "},
 	}
 	bx := x
 	for _, b := range buttons {

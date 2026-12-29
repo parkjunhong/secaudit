@@ -177,7 +177,7 @@ func (a *App) handleScheduleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		} else if sm.Field == 7 {
 			sm.UserScope = !sm.UserScope
 		} else if sm.Field >= 8 {
-			sm.Field = 8 + ((sm.Field - 8 + 3) % 4)
+			sm.Field = 8 + ((sm.Field - 8 + 4) % 5)
 		}
 	case tcell.KeyRight:
 		if sm.Field == 6 {
@@ -185,7 +185,7 @@ func (a *App) handleScheduleModalKey(ctx context.Context, ev *tcell.EventKey) {
 		} else if sm.Field == 7 {
 			sm.UserScope = !sm.UserScope
 		} else if sm.Field >= 8 {
-			sm.Field = 8 + ((sm.Field - 8 + 1) % 4)
+			sm.Field = 8 + ((sm.Field - 8 + 1) % 5)
 		}
 	case tcell.KeyEnter:
 		a.activateScheduleModalField(ctx, sm.Field)
@@ -261,10 +261,12 @@ func (a *App) activateScheduleModalField(ctx context.Context, field int) {
 	case 8:
 		a.startSchedulePingAsync(ctx)
 	case 9:
-		a.startScheduleFlushAsync(ctx)
+		a.startSchedulePushCurrentAsync(ctx)
 	case 10:
-		a.applyScheduleFromModal(ctx)
+		a.startScheduleFlushAsync(ctx)
 	case 11:
+		a.applyScheduleFromModal(ctx)
+	case 12:
 		a.removeScheduleFromModal(ctx)
 	default:
 		// 입력 필드에서 Enter 누르면 다음 항목으로 이동
@@ -326,6 +328,64 @@ func (a *App) startSchedulePingAsync(ctx context.Context) {
 		msg := asyncResultMsg{kind: "schedule_ping", err: pErr}
 		if pErr == nil && resp != nil {
 			msg.clText = fmt.Sprintf("✓ 연결 성공: %s (target=%s, status=%s, key=%s)", resp.TargetName, resp.TargetID, resp.Status, resp.KeyID)
+		}
+		select {
+		case a.asyncCh <- msg:
+		case <-ctx.Done():
+		}
+	}()
+}
+
+func (a *App) startSchedulePushCurrentAsync(ctx context.Context) {
+	sm := a.state.ScheduleModal
+	if sm == nil || a.state.Busy {
+		return
+	}
+	if a.state.Report == nil {
+		sm.StatusMsg = "전송할 현재 보고서가 없습니다. 먼저 감사를 실행하거나 이력을 여세요."
+		sm.StatusIsErr = true
+		return
+	}
+	rawKey, cfg, err := a.resolveModalPushKey(sm)
+	if err != nil {
+		sm.StatusMsg = "키 해석 실패: " + err.Error()
+		sm.StatusIsErr = true
+		return
+	}
+	client, err := ingest.NewClient(ingest.ClientConfig{
+		PushURL:     cfg.PushURL,
+		TargetID:    cfg.TargetID,
+		AgentKey:    rawKey,
+		CACertPath:  cfg.CACertPath,
+		ToolVersion: a.versionTitle,
+	})
+	if err != nil {
+		sm.StatusMsg = "전송 설정 오류: " + err.Error()
+		sm.StatusIsErr = true
+		return
+	}
+
+	rep := a.state.Report
+	ob := ingest.NewOutbox(cfg.OutboxDir, cfg.OutboxRetentionDays, cfg.OutboxMaxItems)
+	a.state.Busy = true
+	a.state.BusyMessage = "현재 보고서 rec-api 전송 중..."
+	sm.StatusMsg = fmt.Sprintf("보고서(%s) rec-api 전송 중...", rep.Metadata.ReportID)
+	sm.StatusIsErr = false
+
+	go func() {
+		if _, eErr := ob.Enqueue(rep); eErr != nil {
+			select {
+			case a.asyncCh <- asyncResultMsg{kind: "schedule_push_current", err: eErr}:
+			case <-ctx.Done():
+			}
+			return
+		}
+		res, fErr := ob.Flush(ctx, client, nil)
+		msg := asyncResultMsg{
+			kind: "schedule_push_current",
+			err:  fErr,
+			clText: fmt.Sprintf("현재 보고서 전송 완료 (전송=%d, 중복=%d, 잔여=%d)",
+				res.Sent, res.Duplicates, res.Pending),
 		}
 		select {
 		case a.asyncCh <- msg:

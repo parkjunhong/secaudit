@@ -35,7 +35,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.29.1"
+const FileVersion = "2026.12.29.2"
 
 const (
 	issuesURL            = "https://github.com/parkjunhong/secaudit/issues"
@@ -637,14 +637,14 @@ func (a *App) handleAsyncResult(msg asyncResultMsg) {
 		} else {
 			a.setToast(msg.clText, false)
 		}
-	case "schedule_flush":
+	case "schedule_flush", "schedule_push_current":
 		a.state.Busy = false
 		a.state.BusyMessage = ""
 		a.refreshScheduleSummary(context.Background())
 		if a.state.ScheduleModal != nil {
 			a.state.ScheduleModal.OutboxPending = a.state.OutboxPending
 			if msg.err != nil {
-				a.state.ScheduleModal.StatusMsg = "✗ Outbox 전송 실패: " + msg.err.Error()
+				a.state.ScheduleModal.StatusMsg = "✗ 전송 실패: " + msg.err.Error()
 				a.state.ScheduleModal.StatusIsErr = true
 			} else {
 				a.state.ScheduleModal.StatusMsg = "✓ " + msg.clText
@@ -652,7 +652,7 @@ func (a *App) handleAsyncResult(msg asyncResultMsg) {
 			}
 		}
 		if msg.err != nil {
-			a.setToast("Outbox 전송 실패: "+msg.err.Error(), true)
+			a.setToast("rec-api 전송 실패: "+msg.err.Error(), true)
 		} else {
 			a.setToast(msg.clText, false)
 		}
