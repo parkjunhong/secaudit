@@ -35,7 +35,7 @@ import (
 )
 
 // FileVersion은 동일 패키지에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.28.3"
+const FileVersion = "2026.12.29.1"
 
 const (
 	issuesURL            = "https://github.com/parkjunhong/secaudit/issues"
@@ -399,7 +399,7 @@ func (a *App) hasActiveTextInput() bool {
 	if a.state.Modal == ui.ModalNote && a.state.NoteField >= 0 && a.state.NoteField <= 2 {
 		return true
 	}
-	if a.state.Modal == ui.ModalSchedule && a.state.ScheduleModal != nil && a.state.ScheduleModal.Field >= 0 && a.state.ScheduleModal.Field <= 4 {
+	if a.state.Modal == ui.ModalSchedule && a.state.ScheduleModal != nil && a.state.ScheduleModal.Field >= 0 && a.state.ScheduleModal.Field <= 5 {
 		return true
 	}
 	if a.state.Modal != ui.ModalNone {

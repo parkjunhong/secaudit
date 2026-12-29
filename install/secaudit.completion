@@ -4,7 +4,7 @@
 # @license : Apache License 2.0
 # @since : 2026-12-17
 # @version : dev
-# readonly SCRIPT_FILE_VERSION="2026.12.28.4"
+# readonly SCRIPT_FILE_VERSION="2026.12.29.1"
 # @desc : support macOS 11.2.3, Ubuntu 18.04 or higher, RockyOS 8 or higher, Arch Linux, Alpine Linux
 # =======================================
 
@@ -40,7 +40,7 @@ _secaudit_completion() {
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-  opts="--scan --package --oss-number --show-changelog --tui --view --diff --history --format --output --save --fail-on --offline --check-restart --db-sync --db-export --db-import --db-path --policy --keygen --sign --verify-report --pubkey --bundle-evidence --aggregate --profile --fim-init --fim-check --cert-dirs --secret-dirs --scan-path --check-containers --inventory --notify-webhook --workers --config --history-dir --bridge-port --bridge-socket --daily --target-id --push-url --push-key --push-key-file --push-ca-cert --tags --outbox-dir --agent-config --flush-outbox --ping --heartbeat --setup-schedule --schedule-status --remove-schedule --at --random-delay --scheduler --user-schedule --skip-ping --verbose --version --help"
+  opts="--scan --package --oss-number --show-changelog --tui --view --diff --history --format --output --save --fail-on --offline --check-restart --db-sync --db-export --db-import --db-path --policy --keygen --sign --verify-report --pubkey --bundle-evidence --aggregate --profile --fim-init --fim-check --cert-dirs --secret-dirs --scan-path --check-containers --inventory --notify-webhook --workers --config --history-dir --bridge-port --bridge-socket --daily --target-id --push-url --push-key --push-key-file --push-ca-cert --tags --outbox-dir --agent-config --flush-outbox --ping --heartbeat --setup-schedule --schedule-status --remove-schedule --interval --at --random-delay --scheduler --user-schedule --skip-ping --verbose --version --help"
   formats="txt json html md csv sarif cyclonedx spdx prom"
   fail_levels="critical high medium low any"
   schedulers="auto systemd cron launchd"
@@ -56,6 +56,10 @@ _secaudit_completion() {
       ;;
     --scheduler)
       COMPREPLY=( $(compgen -W "${schedulers}" -- "${cur}") )
+      return 0
+      ;;
+    --interval)
+      COMPREPLY=( $(compgen -W "15m 30m 1h 6h 12h 1d 7d" -- "${cur}") )
       return 0
       ;;
     --at)

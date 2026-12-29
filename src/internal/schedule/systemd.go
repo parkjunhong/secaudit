@@ -45,7 +45,15 @@ func (m *Manager) systemdUnitPaths(userScope bool) (servicePath, timerPath strin
 
 // RenderSystemdUnits는 secaudit-daily.service 및 secaudit-daily.timer 유닛 본문을 생성합니다.
 func RenderSystemdUnits(spec Spec) (serviceUnit, timerUnit string, err error) {
-	h, min, err := ParseTimeHHMM(spec.At)
+	iv, err := ParseInterval(spec.Interval)
+	if err != nil {
+		return "", "", err
+	}
+	at := strings.TrimSpace(spec.At)
+	if at == "" {
+		at = config.DefaultScheduleAt
+	}
+	h, min, err := ParseTimeHHMM(at)
 	if err != nil {
 		return "", "", err
 	}
@@ -74,11 +82,12 @@ IOSchedulingClass=best-effort
 TimeoutStartSec=15m
 `, config.EnvScheduleMode, strings.Join(execArgs, " "))
 
-	delayLine := ""
-	if spec.RandomDelayMin > 0 {
-		delayLine = fmt.Sprintf("RandomizedDelaySec=%dm\n", spec.RandomDelayMin)
-	}
-	timerUnit = fmt.Sprintf(`[Unit]
+	if iv.IsDaily() {
+		delayLine := ""
+		if spec.RandomDelayMin > 0 {
+			delayLine = fmt.Sprintf("RandomizedDelaySec=%dm\n", spec.RandomDelayMin)
+		}
+		timerUnit = fmt.Sprintf(`[Unit]
 Description=Run secaudit Daily Security Audit once a day
 
 [Timer]
@@ -89,6 +98,38 @@ Unit=%s
 [Install]
 WantedBy=timers.target
 `, h, min, delayLine, systemdServiceName)
+		return serviceUnit, timerUnit, nil
+	}
+
+	var activeSec string
+	switch iv.Unit {
+	case "m":
+		activeSec = fmt.Sprintf("%dmin", iv.Value)
+	case "h":
+		activeSec = fmt.Sprintf("%dh", iv.Value)
+	default:
+		activeSec = fmt.Sprintf("%dd", iv.Value)
+	}
+	delayMin := spec.RandomDelayMin
+	if delayMin >= iv.Minutes {
+		delayMin = iv.Minutes / 2
+	}
+	delayLine := ""
+	if delayMin > 0 {
+		delayLine = fmt.Sprintf("RandomizedDelaySec=%dm\n", delayMin)
+	}
+	timerUnit = fmt.Sprintf(`[Unit]
+Description=Run secaudit Security Audit every %s
+
+[Timer]
+OnBootSec=2m
+OnUnitActiveSec=%s
+%sPersistent=true
+Unit=%s
+
+[Install]
+WantedBy=timers.target
+`, iv.Raw, activeSec, delayLine, systemdServiceName)
 
 	return serviceUnit, timerUnit, nil
 }

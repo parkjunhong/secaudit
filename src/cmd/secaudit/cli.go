@@ -23,7 +23,7 @@ import (
 )
 
 // FileVersion은 동일 실행 진입점에 대한 당일 커밋 순번 기반 버전(YYYY.MM.DD.N)입니다.
-const FileVersion = "2026.12.28.4"
+const FileVersion = "2026.12.29.1"
 
 // 빌드 시 -ldflags로 주입되는 버전 메타데이터입니다.
 var (
@@ -49,69 +49,70 @@ var tokenSplitRe = regexp.MustCompile(`[,|\s]+`)
 
 // CLIOptions는 Long Option 전용 파싱 결과입니다.
 type CLIOptions struct {
-	TargetPackages  []string
-	OSSNumbers      []string
-	ShowChangelog   bool
-	ScanAll         bool
-	TUI             bool
-	ViewTarget      string
-	DiffOld         string
-	DiffNew         string
-	ListHistory     bool
-	Format          string
-	OutputFile      string
-	SaveHistory     bool
-	FailOn          string
-	Workers         *int
-	Offline         bool
-	ConfigPath      string
-	HistoryDir      string
-	DBSync          bool
-	DBExportPath    string
-	DBImportPath    string
-	DBPath          string
-	CheckRestart    bool
-	PolicyPath      string
-	KeygenPath      string
-	SignKeyPath     string
-	VerifyReport    string
-	PubKeyPath      string
-	BundleEvidence  string
-	AggregateDir    string
-	Profiles        []string
-	FIMInitDirs     []string
-	FIMCheck        bool
-	CertDirs        []string
-	SecretDirs      []string
-	ScanPath        string
-	CheckContainers bool
-	InventoryPath   string
-	NotifyWebhook   string
-	BridgePort      *int
-	BridgeSocket    string
-	Daily           bool
-	TargetID        string
-	PushURL         string
-	PushKey         string
-	PushKeyFile     string
-	PushCACert      string
-	Tags            []string
-	OutboxDir       string
-	AgentConfigPath string
-	FlushOutbox     bool
-	Ping            bool
-	Heartbeat       bool
-	SetupSchedule   bool
-	ScheduleStatus  bool
-	RemoveSchedule  bool
-	ScheduleAt      string
-	RandomDelay     *int
-	Scheduler       string
-	UserSchedule    bool
-	SkipPing        bool
-	Verbose         bool
-	Version         bool
-	Help            bool
+	TargetPackages   []string
+	OSSNumbers       []string
+	ShowChangelog    bool
+	ScanAll          bool
+	TUI              bool
+	ViewTarget       string
+	DiffOld          string
+	DiffNew          string
+	ListHistory      bool
+	Format           string
+	OutputFile       string
+	SaveHistory      bool
+	FailOn           string
+	Workers          *int
+	Offline          bool
+	ConfigPath       string
+	HistoryDir       string
+	DBSync           bool
+	DBExportPath     string
+	DBImportPath     string
+	DBPath           string
+	CheckRestart     bool
+	PolicyPath       string
+	KeygenPath       string
+	SignKeyPath      string
+	VerifyReport     string
+	PubKeyPath       string
+	BundleEvidence   string
+	AggregateDir     string
+	Profiles         []string
+	FIMInitDirs      []string
+	FIMCheck         bool
+	CertDirs         []string
+	SecretDirs       []string
+	ScanPath         string
+	CheckContainers  bool
+	InventoryPath    string
+	NotifyWebhook    string
+	BridgePort       *int
+	BridgeSocket     string
+	Daily            bool
+	TargetID         string
+	PushURL          string
+	PushKey          string
+	PushKeyFile      string
+	PushCACert       string
+	Tags             []string
+	OutboxDir        string
+	AgentConfigPath  string
+	FlushOutbox      bool
+	Ping             bool
+	Heartbeat        bool
+	SetupSchedule    bool
+	ScheduleStatus   bool
+	RemoveSchedule   bool
+	ScheduleInterval string
+	ScheduleAt       string
+	RandomDelay      *int
+	Scheduler        string
+	UserSchedule     bool
+	SkipPing         bool
+	Verbose          bool
+	Version          bool
+	Help             bool
 }
 
 // HasHeadlessQuery는 TUI 대신 Headless CLI 동작을 트리거하는 조회/실행 옵션이 지정되었는지 반환합니다.
@@ -609,6 +610,16 @@ func ParseArgs(argv []string) (*CLIOptions, error) {
 				return nil, err
 			}
 			opts.RemoveSchedule = true
+		case "--interval":
+			v, err := nextSingle()
+			if err != nil {
+				return nil, err
+			}
+			iv, iErr := schedule.ParseInterval(v)
+			if iErr != nil {
+				return nil, fmt.Errorf("--interval 옵션 값이 올바르지 않습니다 (%v): %w", iErr, ErrInvalidOptionValue)
+			}
+			opts.ScheduleInterval = iv.Raw
 		case "--at":
 			v, err := nextSingle()
 			if err != nil {
@@ -749,6 +760,7 @@ func WriteHelp(w io.Writer) {
   --setup-schedule             OS 스케줄러(systemd timer / cron / launchd)에 일일 자동 점검 등록.
   --schedule-status            등록된 일일 스케줄, 다음 실행 시각, 연동 대상 및 Outbox 상태 조회.
   --remove-schedule            등록된 OS 스케줄러 작업 제거.
+  --interval <표현식>          자동 점검 실행 주기 ([1-9][0-9]*[m|h|d], 1m~365d, 기본값: 1d).
   --at <HH:MM>                 일일 자동 점검 실행 시각 (24시간 형식, 기본값: 03:00).
   --random-delay <분>          다수 서버 동시 요청 분산용 최대 랜덤 지연(분, 기본값: 15, 0~180).
   --scheduler <백엔드>         스케줄러 백엔드 선택: auto | systemd | cron | launchd (기본값: auto).
