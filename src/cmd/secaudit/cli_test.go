@@ -494,3 +494,60 @@ func TestParseArgs_Phase3Profile(t *testing.T) {
 		t.Fatalf("unexpected profiles: %+v", opts.Profiles)
 	}
 }
+
+func TestWritePreservedAgentPaths(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "agent.json")
+	keyPath := filepath.Join(tmp, "custom.key")
+	outboxDir := filepath.Join(tmp, "outbox")
+
+	// 1. 미생성 상태: 경로 뒤에 "(미생성)" 표시 확인
+	var bufMissing bytes.Buffer
+	writePreservedAgentPaths(&bufMissing, &CLIOptions{
+		AgentConfigPath: cfgPath,
+		OutboxDir:       outboxDir,
+		UserSchedule:    true,
+	})
+	missingOut := bufMissing.String()
+	if !strings.Contains(missingOut, cfgPath+" (미생성)") {
+		t.Fatalf("expected missing config path marker, got:\n%s", missingOut)
+	}
+	if !strings.Contains(missingOut, outboxDir+" (미생성)") {
+		t.Fatalf("expected missing outbox path marker, got:\n%s", missingOut)
+	}
+
+	// 2. 실제 파일/디렉토리 존재 및 agent.json 내 custom key_file/outbox_dir 반영 확인
+	if err := os.MkdirAll(outboxDir, 0o700); err != nil {
+		t.Fatalf("mkdir outbox failed: %v", err)
+	}
+	if err := os.WriteFile(keyPath, []byte("sa_live_dummy\n"), 0o600); err != nil {
+		t.Fatalf("write key failed: %v", err)
+	}
+	rawCfg, err := json.Marshal(map[string]any{
+		"schema_version": 1,
+		"key_file":       keyPath,
+		"outbox_dir":     outboxDir,
+	})
+	if err != nil {
+		t.Fatalf("marshal agent config failed: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, rawCfg, 0o600); err != nil {
+		t.Fatalf("write agent config failed: %v", err)
+	}
+
+	var bufPresent bytes.Buffer
+	writePreservedAgentPaths(&bufPresent, &CLIOptions{
+		AgentConfigPath: cfgPath,
+		UserSchedule:    true,
+	})
+	presentOut := bufPresent.String()
+	for _, want := range []string{
+		"- 보존됨 (설정)  : " + cfgPath + "\n",
+		"- 보존됨 (키)    : " + keyPath + "\n",
+		"- 보존됨 (Outbox): " + outboxDir + "\n",
+	} {
+		if !strings.Contains(presentOut, want) {
+			t.Fatalf("expected %q in output, got:\n%s", want, presentOut)
+		}
+	}
+}
