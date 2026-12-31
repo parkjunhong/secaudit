@@ -1,6 +1,12 @@
-# 🚀 `secaudit` 릴리스 · `sciectl` 연동 · 폐쇄망 운영 가이드
+# 🚀 `secaudit` 릴리스 · `sciectl` 연동 규격
 
-본 문서는 `secaudit`의 신규 버전 릴리스 절차, `parkjunhong/shellscripts`의 `sciectl` 외부 릴리스 매니페스트(`secaudit.release`) 연동 방법, 그리고 폐쇄망(Air-gapped) 서버 반입 운영 절차를 정리합니다.
+> **문서 구분**: Deployment  
+> **기준 버전**: `v2.1.0`  
+> **최종 갱신일**: 2026-12-31  
+> **원본(SSOT) 저장소**: `secaudit`
+
+본 문서는 `secaudit`의 신규 버전 릴리스 절차(`Makefile` · `.github/workflows/release.yml`) 및 `parkjunhong/shellscripts`의 `sciectl` 외부 릴리스 매니페스트(`secaudit.release`) 연동 규격을 정의합니다.  
+폐쇄망(Air-gapped) 서버 반입 및 오프라인 운영 절차는 [`secaudit` Wiki — Air-Gapped Operations](https://github.com/parkjunhong/secaudit/wiki/Air-Gapped-Operations)를 참조하십시오.
 
 ---
 
@@ -74,22 +80,5 @@ VERSION_REGEX=v?([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)
 
 ---
 
-## 3. 폐쇄망(Air-gapped) 서버 반입 및 정기 점검 운영 예시
-
-### 3.1 바이너리 반입 (인터넷 PC → 폐쇄망 서버)
-```bash
-# 1) 인터넷 연결 PC에서 릴리스 번들 및 체크섬 다운로드
-curl -fsSLO https://github.com/parkjunhong/secaudit/releases/latest/download/secaudit-linux-amd64.tar.gz
-curl -fsSLO https://github.com/parkjunhong/secaudit/releases/latest/download/SHA256SUMS
-
-# 2) 폐쇄망 서버 반입 후 무결성 검증 및 압축 해제
-grep " secaudit-linux-amd64.tar.gz$" SHA256SUMS | sha256sum -c -
-tar -xzf secaudit-linux-amd64.tar.gz -C /tmp/secaudit-pkg
-install -m 0755 /tmp/secaudit-pkg/secaudit ~/.local/bin/secaudit
-```
-
-### 3.2 정기 무인 점검 (Cron / Ansible 예시)
-```bash
-# 매일 03:00 오프라인 보안 패치 점검 + 로컬 이력 보관 + High 이상 미조치 감지
-0 3 * * * ~/.local/bin/secaudit --scan --offline --save --format json --output /var/tmp/secaudit-$(hostname).json --fail-on high
-```
+## 3. 폐쇄망(Air-gapped) 운영 안내
+폐쇄망 바이너리 반입, 오프라인 취약점 DB 번들 주기적 갱신 및 사내 `rec-api` 전송 분리 운영 절차는 [`secaudit` Wiki — Air-Gapped Operations](https://github.com/parkjunhong/secaudit/wiki/Air-Gapped-Operations)에서 최신으로 관리합니다.

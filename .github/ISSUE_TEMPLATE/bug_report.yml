@@ -1,0 +1,31 @@
+name: 🐛 버그 제보 (Bug Report)
+description: 오동작이나 예상치 못한 오류를 제보합니다.
+labels: ["type:bug", "prio:p2-normal"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: secaudit 버전
+      placeholder: "예: v2.1.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 실행 환경 (OS / 배포판 / 터미널)
+      placeholder: "예: Rocky Linux 10.3 / systemd / Terminator"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 재현 명령어 및 절차
+      placeholder: "실행한 CLI 명령어 또는 TUI 조작 순서를 작성해 주세요."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 기대 동작 vs 실제 동작
+    validations:
+      required: true

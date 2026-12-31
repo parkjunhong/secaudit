@@ -1,40 +1,38 @@
-# 📚 `secaudit` 문서 허브 (Documentation Hub)
+# 📚 `secaudit` 기술 문서 색인 (`docs/`)
 
-본 디렉토리는 **`secaudit` (Security Audit)** 프로젝트의 공식 아키텍처 설계서, 중장기 보안 강화 개발계획서(Roadmap), OS 컴플라이언스 점검 항목 카탈로그 및 릴리스·배포 운영 가이드를 관리합니다.
+> **문서 구분**: Index  
+> **기준 버전**: `v2.1.0`  
+> **최종 갱신일**: 2026-12-31  
+> **원본(SSOT) 저장소**: `secaudit`  
+> **도구 Wiki (`secaudit`)**: https://github.com/parkjunhong/secaudit/wiki  
+> **플랫폼 통합 Wiki (`SECAUDIT Platform`)**: https://github.com/parkjunhong/secaudit-rest-api/wiki
 
-> [!IMPORTANT]
-> 향후 `secaudit`의 모든 기능 개선·보안 모듈 확장·CLI/TUI 스펙 변경은 본 디렉토리의 **마스터 개발계획서([01-security-enhancement-roadmap.md](roadmap/01-security-enhancement-roadmap.md))**를 기준 문서(Single Source of Truth)로 삼아 단계적으로 추진합니다.
+본 디렉토리는 `STD-DOC-001` 표준 5종 폴더 규격에 따라 **`secaudit` 코드·릴리스 버전과 원자적으로 동기화되는 기술 명세(Docs-as-Code)**를 관리합니다.
 
 ---
 
-## 🗂️ 문서 목차
+## 🗂️ 표준 5종 문서 디렉토리 구조
 
-| 분류 | 문서 | 설명 |
+| 디렉토리 | 용도 | 주요 문서 |
 | :--- | :--- | :--- |
-| **로드맵 · 개발계획** | [01-security-enhancement-roadmap.md](roadmap/01-security-enhancement-roadmap.md) | **[마스터 개발계획서]** `v1.1.0` ~ `v3.0.0` 보안 강화 기능 청사진, 단계별 WBS, CLI/TUI 확장 명세, 우선순위 및 완료 기준(DoD) |
-| **컴플라이언스 명세** | [02-compliance-catalog-kisa-cis.md](roadmap/02-compliance-catalog-kisa-cis.md) | `v2.0.0` OS 하드닝·컴플라이언스 점검 항목 카탈로그 (KISA 주요정보통신기반시설 Linux & CIS Benchmark 매핑, Non-root 저하 정책) |
-| **기술 아키텍처** | [01-extensible-module-architecture.md](architecture/01-extensible-module-architecture.md) | `AuditModule` 플러그인 구조, Air-gapped 오프라인 DB 번들, KEV/EPSS 위험 점수, Policy-as-Code, Ed25519 증적 서명 설계서 |
-| **운영 · 배포 가이드** | [01-release-and-sciectl-integration.md](guides/01-release-and-sciectl-integration.md) | GitHub Release 태그 발행 절차, `shellscripts` 내 `sciectl` `.release` 연동 및 폐쇄망 반입·운영 가이드 |
-| **TUI 사용자 가이드** | [02-tui-user-guide.md](guides/02-tui-user-guide.md) | Interactive TUI 상단 헤더 배지, 6개 탭별 상세 사용법 및 스크린샷, 8종 필터, 5종 정렬, 전체 단축키(한글 자모 포함) |
-| **CLI 실전 운영 가이드** | [03-cli-enterprise-guide.md](guides/03-cli-enterprise-guide.md) | 폐쇄망 오프라인 DB, `policy.yaml`, Ed25519 서명·증적 번들, KISA/CIS, FIM/TLS/시크릿/SBOM/컨테이너, SSH Fleet, Prometheus/Webhook |
+| [architecture/](./architecture/) | 모듈 내부 아키텍처, 데이터 모델, 확장 인터페이스 | [01-extensible-module-architecture.md](./architecture/01-extensible-module-architecture.md) |
+| [adr/](./adr/) | 아키텍처 의사결정 기록 (불변 이력) | [0000-template.md](./adr/0000-template.md) |
+| [specs/](./specs/) | 코드 1:1 매핑 상세 규격·점검 카탈로그 | [01-compliance-catalog-kisa-cis.md](./specs/01-compliance-catalog-kisa-cis.md) |
+| [deployment/](./deployment/) | 표준 빌드·패키징·릴리스·`sciectl` 연동 레퍼런스 | [01-release-and-sciectl-integration.md](./deployment/01-release-and-sciectl-integration.md) |
+| [assets/](./assets/) | `README.md` 및 기술 문서용 경량 다이어그램·SVG | `tui-findings-overview.png`, `tui-tab-*.svg` |
 
 ---
 
-## 🗺️ 버전별 진화 요약
+## 🔗 Wiki 및 Issue Tracker 경계
 
-| 버전 | 단계 | 핵심 테마 | 상태 |
-| :---: | :--- | :--- | :---: |
-| **`v1.0.0`** | **Phase 1 (Foundation)** | Go 단일 바이너리 전환, OS 패치·권고·CVE 정밀 감사, 네이티브 버전 비교기, 체인지로그 블록 증적, 능동 스캔, 6종 Export, 5탭 Interactive TUI | **✅ 완료** |
-| **`v1.1.0`** | **Phase 2A (Air-gap & Risk)** | 폐쇄망 오프라인 취약점 DB 번들(`.tar.gz`), **CISA KEV + EPSS** 위험 우선순위화, **패치 후 미재시작 서비스·커널 탐지** | **✅ 완료** |
-| **`v1.2.0`** | **Phase 2B (Governance & Fleet)** | **Policy-as-Code (`policy.yaml`)**, **Ed25519 디지털 서명** 및 감사 패키지 번들, **다중 호스트 JSON 통합 뷰 (`--aggregate`)** | **✅ 완료** |
-| **`v2.0.0`** | **Phase 3 (OS Compliance)** | `AuditModule` 기반 **KISA 주요정보통신기반시설(Linux) / CIS Benchmark** OS 설정 하드닝 진단 및 보안 점수(0~100) | **✅ 완료** |
-| **`v2.1.0` ~ `v2.2.0`** | **Phase 4 (Runtime & Supply Chain)** | **FIM-Lite**(`dpkg --verify`/`rpm -Va`), **TLS/X.509 인증서**, **시크릿 권한 노출**(마스킹), **SBOM(CycloneDX/SPDX)** 및 컨테이너 보안 진단 | **✅ 완료** |
-| **`v3.0.0`** | **Phase 5 (Enterprise Fleet)** | **Agentless SSH 멀티호스트 오케스트레이션**, Prometheus Textfile Exporter, Webhook/알림 연동 | **✅ 완료** |
+- **독립 도구 `secaudit` 사용자 가이드 · 폐쇄망 단독 운영 · FAQ · 아카이브**: [`secaudit` Wiki](https://github.com/parkjunhong/secaudit/wiki)
+- **`SECAUDIT Platform` 3-Tier 통합 구축 · 인프라 맵 · 서버 운영 Runbook**: [`secaudit-rest-api` Wiki](https://github.com/parkjunhong/secaudit-rest-api/wiki)
+- **향후 개발 과제 · 버그 · 기술 부채 · 알려진 제약사항**: [GitHub Issues](https://github.com/parkjunhong/secaudit/issues) (`type:*`, `prio:*`, `status:*`, `area:*` 4축 소문자 라벨)
 
 ---
 
-## 📌 문서 작성 및 변경 원칙
+## 📌 문서 작성 및 거버넌스 원칙 (`STD-DOC-001`)
 
-1. **설계 우선(Design-First)**: 새로운 보안 점검 모듈이나 CLI 옵션을 구현하기 전에 해당 문서를 먼저 갱신하여 스키마 하위 호환성과 Read-Only 안전 원칙을 검증합니다.
-2. **Read-Only 절대 원칙 수호**: 모든 신규 기능은 대상 운영 서버의 패키지·설정·프로세스를 변경하지 않는 **읽기 전용(Read-Only)** 동작을 기본 불변식으로 유지합니다.
-3. **Zero-Dependency 정적 바이너리 원칙**: 모든 단계에서 `CGO_ENABLED=0` 순수 Go 정적 빌드(`linux|darwin` × `amd64|arm64`) 호환성을 유지합니다.
+1. **코드-문서 원자적 동기화**: CLI 옵션, 설정 스키마, 컴플라이언스 규칙, 빌드·배포 스크립트 변경 시 동일 PR에서 연관 `docs/`와 `man/`을 함께 갱신합니다.
+2. **민감정보 및 실운영 정보 커밋 금지**: 실제 사내 IP(`10.x.x.x`, `192.168.x.x`, `172.16-31.x.x`), 내부 도메인, 시크릿은 Git에 커밋하지 않고 가상 예시(`example.com`, `198.51.100.x`, `<YOUR_AGENT_KEY>`)만 허용합니다.
+3. **Read-Only 절대 원칙 & Zero-Dependency 정적 바이너리**: 모든 기능은 대상 시스템을 변경하지 않는 읽기 전용 동작과 `CGO_ENABLED=0` 크로스 플랫폼 정적 빌드를 유지합니다.

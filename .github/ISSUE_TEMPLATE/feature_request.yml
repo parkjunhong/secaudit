@@ -1,0 +1,28 @@
+name: ✨ 기능 제안 (Feature Request)
+description: 신규 기능, CLI/TUI 확장 또는 플랫폼 연동을 제안합니다.
+labels: ["type:feat", "prio:p2-normal"]
+body:
+  - type: textarea
+    id: background
+    attributes:
+      label: 배경 및 목적
+    validations:
+      required: true
+  - type: textarea
+    id: spec
+    attributes:
+      label: 제안 인터페이스 (CLI 옵션 / TUI 화면 / 데이터 계약)
+    validations:
+      required: true
+  - type: checkboxes
+    id: cross_repo
+    attributes:
+      label: 연관 저장소 영향 범위 (2개 이상 해당 시 area:cross-repo 및 type:contract 라벨 부여)
+      options:
+        - label: secaudit (Agent / CLI / TUI)
+        - label: secaudit-rest-api (rec-api / prov-api / mgmt-api)
+        - label: secaudit-web (Dashboard / Admin UI)
+  - type: textarea
+    id: dod
+    attributes:
+      label: 완료 기준 (Definition of Done)
