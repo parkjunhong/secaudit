@@ -408,8 +408,52 @@ func runRemoveScheduleCommand(ctx context.Context, opts *CLIOptions, stdout, std
 	for _, p := range removed {
 		_, _ = fmt.Fprintf(stdout, "  - 제거됨: %s\n", p)
 	}
-	_, _ = fmt.Fprintln(stdout, "  (참고: 에이전트 설정/키 파일은 보존되었습니다. 필요 시 수동 삭제하십시오.)")
+	writePreservedAgentPaths(stdout, opts)
 	return nil
+}
+
+type preservedAgentPaths struct {
+	ConfigPath string
+	KeyPath    string
+	OutboxDir  string
+}
+
+func resolvePreservedAgentPaths(opts *CLIOptions) preservedAgentPaths {
+	cfgPath, _ := config.ResolveAgentConfigPathForWrite(opts.AgentConfigPath, opts.UserSchedule)
+	agentCfg, _, loadErr := config.LoadAgentConfig(cfgPath, opts.UserSchedule)
+	if loadErr != nil {
+		agentCfg = config.DefaultAgentConfig(opts.UserSchedule)
+		agentCfg.Normalize(opts.UserSchedule)
+	}
+	if strings.TrimSpace(opts.OutboxDir) != "" {
+		agentCfg.OutboxDir = config.ExpandPath(opts.OutboxDir)
+	}
+	return preservedAgentPaths{
+		ConfigPath: cfgPath,
+		KeyPath:    agentCfg.KeyFile,
+		OutboxDir:  agentCfg.OutboxDir,
+	}
+}
+
+func formatPreservedPath(path string) string {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return "-"
+	}
+	if _, err := os.Stat(trimmed); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return trimmed + " (미생성)"
+		}
+	}
+	return trimmed
+}
+
+func writePreservedAgentPaths(w io.Writer, opts *CLIOptions) {
+	p := resolvePreservedAgentPaths(opts)
+	_, _ = fmt.Fprintln(w, "  (참고: 에이전트 설정/키 파일은 보존되었습니다. 필요 시 수동 삭제하십시오.)")
+	_, _ = fmt.Fprintf(w, "  - 보존됨 (설정)  : %s\n", formatPreservedPath(p.ConfigPath))
+	_, _ = fmt.Fprintf(w, "  - 보존됨 (키)    : %s\n", formatPreservedPath(p.KeyPath))
+	_, _ = fmt.Fprintf(w, "  - 보존됨 (Outbox): %s\n", formatPreservedPath(p.OutboxDir))
 }
 
 func runPushReportCommand(ctx context.Context, opts *CLIOptions, histStore *history.Store, stdout, stderr io.Writer, deps runtimeDeps) error {
