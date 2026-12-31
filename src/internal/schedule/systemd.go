@@ -122,7 +122,7 @@ WantedBy=timers.target
 Description=Run secaudit Security Audit every %s
 
 [Timer]
-OnBootSec=2m
+OnActiveSec=2m
 OnUnitActiveSec=%s
 %sPersistent=true
 Unit=%s
@@ -157,8 +157,11 @@ func (m *Manager) setupSystemd(ctx context.Context, spec Spec) error {
 		if res := m.runSystemctl(ctx, spec.UserScope, "daemon-reload"); res.ExitCode != 0 {
 			return fmt.Errorf("systemctl daemon-reload 실패: %s", strings.TrimSpace(res.Stderr))
 		}
-		if res := m.runSystemctl(ctx, spec.UserScope, "enable", "--now", systemdTimerName); res.ExitCode != 0 {
-			return fmt.Errorf("systemctl enable --now %s 실패: %s", systemdTimerName, strings.TrimSpace(res.Stderr))
+		if res := m.runSystemctl(ctx, spec.UserScope, "enable", systemdTimerName); res.ExitCode != 0 {
+			return fmt.Errorf("systemctl enable %s 실패: %s", systemdTimerName, strings.TrimSpace(res.Stderr))
+		}
+		if res := m.runSystemctl(ctx, spec.UserScope, "restart", systemdTimerName); res.ExitCode != 0 {
+			return fmt.Errorf("systemctl restart %s 실패: %s", systemdTimerName, strings.TrimSpace(res.Stderr))
 		}
 	}
 	return nil
@@ -187,11 +190,13 @@ func (m *Manager) inspectSystemd(ctx context.Context, userScope bool, st *Status
 	actRes := m.runSystemctl(ctx, userScope, "is-active", systemdTimerName)
 	st.Active = actRes.ExitCode == 0 && strings.TrimSpace(actRes.Stdout) == "active"
 
-	showTmr := m.runSystemctl(ctx, userScope, "show", systemdTimerName, "--property=NextElapseUSecRealtime,LastTriggerUSec")
+	showTmr := m.runSystemctl(ctx, userScope, "show", systemdTimerName, "--property=NextElapseUSecRealtime,NextElapseUSecMonotonic,LastTriggerUSec")
 	if showTmr.ExitCode == 0 {
 		props := parseKeyValues(showTmr.Stdout)
 		if v := props["NextElapseUSecRealtime"]; v != "" && v != "n/a" {
 			st.NextRunAt = v
+		} else if mv := props["NextElapseUSecMonotonic"]; mv != "" && mv != "n/a" && mv != "infinity" {
+			st.NextRunAt = mv
 		}
 		if v := props["LastTriggerUSec"]; v != "" && v != "n/a" {
 			st.LastRunAt = v
