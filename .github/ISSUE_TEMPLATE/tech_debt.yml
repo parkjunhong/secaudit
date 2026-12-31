@@ -1,0 +1,18 @@
+name: 🔧 잔존 문제점 · 기술 부채 (Tech Debt)
+description: 리팩토링, 성능/보안 보완, 알려진 제약사항을 기록합니다.
+labels: ["type:tech-debt", "prio:p2-normal"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 현재 문제점 또는 제약사항
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: 영향 범위 및 리스크
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 개선 방안 (또는 현재 우회 방법 — Known Limitations 반영 대상 여부)

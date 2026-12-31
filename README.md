@@ -6,7 +6,7 @@
 
 ![secaudit Interactive TUI 워크벤치](docs/assets/tui-findings-overview.png)
 
-> 📖 **TUI 상단 메뉴 · 6개 탭별 상세 사용법(스크린샷 포함)**은 **[TUI 사용자 가이드](docs/guides/02-tui-user-guide.md)**를, **Phase 2A~5 실전 CLI 명령어와 설정 샘플**은 **[CLI 실전 운영 가이드](docs/guides/03-cli-enterprise-guide.md)**를 참조하세요.
+> 📖 **TUI 상단 메뉴 · 6개 탭별 상세 사용법**은 **[`secaudit` Wiki — TUI User Guide](https://github.com/parkjunhong/secaudit/wiki/TUI-User-Guide)**를, **실전 CLI 운영 가이드 및 폐쇄망 운영**은 **[`secaudit` Wiki — CLI Enterprise Guide](https://github.com/parkjunhong/secaudit/wiki/CLI-Enterprise-Guide)**를 참조하세요. (`SECAUDIT Platform` 3-Tier 전체 통합 운영은 **[`secaudit-rest-api` Wiki](https://github.com/parkjunhong/secaudit-rest-api/wiki)**에서 관리합니다.)
 
 ---
 
@@ -54,7 +54,7 @@
 - 탭 라벨은 폭에 맞춰 `[4] History & Diff (3)` → `4 History 3` → `4 Hist` → `4`(활성 탭만 이름 표시) 순으로 줄어들어 40칸에서도 여섯 탭이 모두 보입니다.
 - 경계선 위 마우스 커서는 `pointer_shape`(`auto`/`off`, [secaudit.conf(5)](man/man5/secaudit.conf.5))에 따라 OSC 22로 좌우 화살표(↔)가 되며, 지원하지 않는 터미널(GNOME Terminal·Terminator 등 VTE 계열, Tabby)에서는 무시되고 위의 경계선 강조만 표시됩니다. tmux·GNU screen·리눅스 콘솔에서는 전송하지 않습니다.
 - GNOME Terminal 등 일부 터미널은 `Ctrl+PgUp`/`Ctrl+PgDn`을 터미널 탭 전환에 사용하므로, 이 경우 `Shift+Tab`이나 `1`~`6`, 탭 바 마우스 휠을 사용하세요.
-- 상단 헤더 배지, 8종 필터 바(`🔥 KEV` 포함), 5종 정렬(`위험도순` 포함) 및 각 탭별 상세 화면 가이드는 **[TUI 사용자 가이드](docs/guides/02-tui-user-guide.md)**를 참조하세요.
+- 상단 헤더 배지, 8종 필터 바(`🔥 KEV` 포함), 5종 정렬(`위험도순` 포함) 및 각 탭별 상세 화면 가이드는 **[`secaudit` Wiki — TUI User Guide](https://github.com/parkjunhong/secaudit/wiki/TUI-User-Guide)**를 참조하세요.
 
 ## ⚙️ CLI 옵션 명세 (Long Option 전용)
 
@@ -174,17 +174,16 @@ make bundle          # 4개 플랫폼(linux|darwin x amd64|arm64) 번들 및 SHA
 make verify-bundle   # 번들 구조·버전·SHA256 무결성 검증
 ```
 
-## 📚 로드맵 및 설계 문서
+## 📚 문서 · Wiki · 이슈 트래커
 
-향후 `secaudit`의 보안 기능 강화 방향(`v1.1.0` ~ `v3.0.0`)과 아키텍처 상세 설계는 [`docs/`](docs/README.md) 디렉토리에서 관리합니다.
+`STD-DOC-001` 표준에 따라 코드·릴리스 버전과 동기화되는 기술 명세는 [`docs/`](docs/README.md)에, 독립 도구 사용자 가이드·FAQ는 [`secaudit` Wiki](https://github.com/parkjunhong/secaudit/wiki)에, 향후 과제·결함은 [GitHub Issues](https://github.com/parkjunhong/secaudit/issues)에서 관리합니다.
 
-- **[문서 허브](docs/README.md)** — 전체 문서 인덱스 및 버전별 진화 요약
-- **[Interactive TUI 사용자 가이드](docs/guides/02-tui-user-guide.md)** — 상단 헤더 배지, 6개 탭별 상세 사용법·스크린샷, 8종 필터, 5종 정렬, 전체 단축키(한글 자모 포함)
-- **[CLI 실전 운영 가이드](docs/guides/03-cli-enterprise-guide.md)** — 폐쇄망 오프라인 DB, `policy.yaml`, Ed25519 서명, KISA/CIS, FIM/TLS/시크릿/SBOM/컨테이너, SSH Fleet, Prometheus/Webhook
-- **[보안 강화 로드맵 및 개발계획서](docs/roadmap/01-security-enhancement-roadmap.md)** — `v1.1.0` ~ `v3.0.0` 마스터 개발계획서
-- **[KISA / CIS OS 컴플라이언스 카탈로그](docs/roadmap/02-compliance-catalog-kisa-cis.md)** — 6대 도메인 42개 OS 하드닝 점검 항목 명세
+- **[기술 문서 색인 (`docs/`)](docs/README.md)** — 표준 5종 폴더(`architecture/`, `adr/`, `specs/`, `deployment/`, `assets/`) 인덱스
 - **[확장 모듈 아키텍처 설계서](docs/architecture/01-extensible-module-architecture.md)** — `AuditModule`, 오프라인 DB, 위험 점수, 정책·서명 기술 설계
-- **[릴리스 및 `sciectl` 연동 가이드](docs/guides/01-release-and-sciectl-integration.md)** — 릴리스 절차, `.release` 매니페스트 및 폐쇄망 운영
+- **[KISA / CIS OS 컴플라이언스 카탈로그](docs/specs/01-compliance-catalog-kisa-cis.md)** — 6대 도메인 42개 OS 하드닝 점검 항목 명세
+- **[릴리스 및 `sciectl` 연동 규격](docs/deployment/01-release-and-sciectl-integration.md)** — 릴리스 절차 및 `.release` 매니페스트
+- **[`secaudit` Wiki](https://github.com/parkjunhong/secaudit/wiki)** — TUI 사용자 가이드, CLI 실전 운영, 폐쇄망 운영, FAQ & Known Limitations
+- **[`SECAUDIT Platform` 통합 Wiki (`secaudit-rest-api`)](https://github.com/parkjunhong/secaudit-rest-api/wiki)** — 3-Tier 플랫폼 통합 구축 및 운영 Runbook
 
 ---
 
