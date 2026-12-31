@@ -43,9 +43,9 @@ func TestSystemd_SetupStatusAndRemove(t *testing.T) {
 	runner := &schedMockRunner{
 		results: map[string]sysenv.CmdResult{
 			"systemctl is-active secaudit-daily.timer": {ExitCode: 0, Stdout: "active\n"},
-			"systemctl show secaudit-daily.timer --property=NextElapseUSecRealtime,LastTriggerUSec": {
+			"systemctl show secaudit-daily.timer --property=NextElapseUSecRealtime,NextElapseUSecMonotonic,LastTriggerUSec": {
 				ExitCode: 0,
-				Stdout:   "NextElapseUSecRealtime=Tue 2026-12-29 03:07:12 KST\nLastTriggerUSec=Mon 2026-12-28 03:04:11 KST\n",
+				Stdout:   "NextElapseUSecRealtime=Tue 2026-12-29 03:07:12 KST\nNextElapseUSecMonotonic=infinity\nLastTriggerUSec=Mon 2026-12-28 03:04:11 KST\n",
 			},
 			"systemctl show secaudit-daily.service --property=Result": {
 				ExitCode: 0,
@@ -75,6 +75,16 @@ func TestSystemd_SetupStatusAndRemove(t *testing.T) {
 	}
 	if !st.Installed || !st.Active || st.LastResult != "success" || !strings.Contains(st.NextRunAt, "2026-12-29") {
 		t.Fatalf("unexpected systemd status: %+v", st)
+	}
+	foundRestart := false
+	for _, cmd := range runner.cmds {
+		if cmd == "systemctl restart secaudit-daily.timer" {
+			foundRestart = true
+			break
+		}
+	}
+	if !foundRestart {
+		t.Fatalf("expected systemctl restart secaudit-daily.timer in cmds, got %v", runner.cmds)
 	}
 
 	svcRaw, err := os.ReadFile(filepath.Join(dir, systemdServiceName))
@@ -223,14 +233,14 @@ func TestParseInterval(t *testing.T) {
 func TestRenderSystemdUnits_IntervalsAndDelayCap(t *testing.T) {
 	base := Spec{BinaryPath: "/usr/local/bin/secaudit", AgentConfigPath: "/etc/secaudit/agent.json", At: "03:00", RandomDelayMin: 15}
 
-	// 30m -> OnBootSec=2m + OnUnitActiveSec=30min + RandomizedDelaySec=15m
+	// 30m -> OnActiveSec=2m + OnUnitActiveSec=30min + RandomizedDelaySec=15m
 	s30 := base
 	s30.Interval = "30m"
 	_, tmr30, err := RenderSystemdUnits(s30)
 	if err != nil {
 		t.Fatalf("RenderSystemdUnits(30m): %v", err)
 	}
-	if !strings.Contains(tmr30, "OnBootSec=2m") || !strings.Contains(tmr30, "OnUnitActiveSec=30min") || !strings.Contains(tmr30, "RandomizedDelaySec=15m") {
+	if !strings.Contains(tmr30, "OnActiveSec=2m") || strings.Contains(tmr30, "OnBootSec=") || !strings.Contains(tmr30, "OnUnitActiveSec=30min") || !strings.Contains(tmr30, "RandomizedDelaySec=15m") {
 		t.Fatalf("unexpected 30m timer:\n%s", tmr30)
 	}
 
@@ -241,15 +251,15 @@ func TestRenderSystemdUnits_IntervalsAndDelayCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderSystemdUnits(5m): %v", err)
 	}
-	if !strings.Contains(tmr5, "OnUnitActiveSec=5min") || !strings.Contains(tmr5, "RandomizedDelaySec=2m") {
-		t.Fatalf("expected delay cap 2m for 5m interval:\n%s", tmr5)
+	if !strings.Contains(tmr5, "OnActiveSec=2m") || strings.Contains(tmr5, "OnBootSec=") || !strings.Contains(tmr5, "OnUnitActiveSec=5min") || !strings.Contains(tmr5, "RandomizedDelaySec=2m") {
+		t.Fatalf("expected OnActiveSec=2m and delay cap 2m for 5m interval:\n%s", tmr5)
 	}
 
-	// 6h -> OnUnitActiveSec=6h
+	// 6h -> OnActiveSec=2m + OnUnitActiveSec=6h
 	s6h := base
 	s6h.Interval = "6h"
 	_, tmr6h, err := RenderSystemdUnits(s6h)
-	if err != nil || !strings.Contains(tmr6h, "OnUnitActiveSec=6h") {
+	if err != nil || !strings.Contains(tmr6h, "OnActiveSec=2m") || !strings.Contains(tmr6h, "OnUnitActiveSec=6h") {
 		t.Fatalf("unexpected 6h timer (err=%v):\n%s", err, tmr6h)
 	}
 
@@ -309,5 +319,42 @@ func TestRenderLaunchdPlist_Intervals(t *testing.T) {
 	p1d, err := RenderLaunchdPlist(s1d, "/var/log/secaudit-daily.log")
 	if err != nil || !strings.Contains(p1d, "<key>StartCalendarInterval</key>") || strings.Contains(p1d, "StartInterval") {
 		t.Fatalf("unexpected 1d plist (err=%v):\n%s", err, p1d)
+	}
+}
+
+func TestSystemd_InspectMonotonicNextElapseFallback(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, systemdServiceName), []byte("[Unit]\n"), 0o644); err != nil {
+		t.Fatalf("write service failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, systemdTimerName), []byte("[Timer]\nOnActiveSec=2m\nOnUnitActiveSec=4h\n"), 0o644); err != nil {
+		t.Fatalf("write timer failed: %v", err)
+	}
+	runner := &schedMockRunner{
+		results: map[string]sysenv.CmdResult{
+			"systemctl is-active secaudit-daily.timer": {ExitCode: 0, Stdout: "active\n"},
+			"systemctl show secaudit-daily.timer --property=NextElapseUSecRealtime,NextElapseUSecMonotonic,LastTriggerUSec": {
+				ExitCode: 0,
+				Stdout:   "NextElapseUSecRealtime=\nNextElapseUSecMonotonic=3h 58min 10s\nLastTriggerUSec=Wed 2026-12-31 17:45:00 KST\n",
+			},
+			"systemctl show secaudit-daily.service --property=Result": {
+				ExitCode: 0,
+				Stdout:   "Result=success\n",
+			},
+		},
+	}
+	mgr := &Manager{
+		Runner:             runner,
+		GOOS:               "linux",
+		GetEUID:            func() int { return 0 },
+		SystemdSystemDir:   dir,
+		SystemdRuntimePath: dir,
+	}
+	st, err := mgr.Status(context.Background(), BackendSystemd, false, "")
+	if err != nil {
+		t.Fatalf("Status failed: %v", err)
+	}
+	if st.NextRunAt != "3h 58min 10s" {
+		t.Fatalf("expected monotonic fallback NextRunAt, got %q", st.NextRunAt)
 	}
 }
