@@ -1,7 +1,12 @@
 # 🏗️ `secaudit` 확장 모듈 · 오프라인 DB · 정책 · 서명 아키텍처 설계서
 
-> **대상 범위**: `v1.1.0` ~ `v3.0.0` 확장 계층 기술 설계  
-> **기준 코드베이스**: `v1.0.0` (`src/internal/{audit,advisory,sysenv,report,history,config,app,ui}`)
+> **문서 구분**: Architecture  
+> **기준 버전**: `v2.1.0`  
+> **최종 갱신일**: 2026-12-31  
+> **원본(SSOT) 저장소**: `secaudit`
+
+> **대상 범위**: `v1.1.0` ~ `v2.1.0` 확장 계층 기술 설계  
+> **기준 코드베이스**: `src/internal/{audit,advisory,sysenv,report,history,config,ingest,schedule,app,ui}`
 
 ---
 

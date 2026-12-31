@@ -1,6 +1,11 @@
 # 📋 OS 보안 컴플라이언스 점검 항목 카탈로그 (KISA · CIS Linux)
 
-> **적용 목표 버전**: `v2.0.0` (Phase 3 — `src/internal/compliance/`)  
+> **문서 구분**: Spec  
+> **기준 버전**: `v2.1.0`  
+> **최종 갱신일**: 2026-12-31  
+> **원본(SSOT) 저장소**: `secaudit`
+
+> **구현 패키지**: `src/internal/compliance/`  
 > **참조 표준**: KISA 주요정보통신기반시설 기술적 취약점 분석·평가 방법 상세가이드 (Unix/Linux), CIS Distribution Independent Linux Benchmark v2.0  
 > **실행 원칙**: 100% Read-Only 점검, Non-root 실행 시 권한 부족 항목은 `permission_required`로 안전 분리
 
